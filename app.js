@@ -40,6 +40,7 @@ let tabletResizeObserver = null;
 let tabletAutoInspectTimer = null;
 let tabletInspectBusy = false;
 let tabletBoundaryFrame = 0;
+let tabletSessionId = '';
 let analysisHistory = JSON.parse(localStorage.getItem('ttoBakReports') || '[]');
 const hangulInitials = [...'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ'];
 const hangulVowels = [...'ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ'];
@@ -580,15 +581,22 @@ async function loadProviders() {
       option.textContent = provider.id === 'local' ? '기기 OCR · Tesseract' : provider.available ? `${provider.name} · 사용 가능` : `${provider.name} · API 키 필요`;
       select.append(option);
     });
+    const configuredProvider = localStorage.getItem('ttoBakProvider');
+    const requestedProvider = configuredProvider || 'paddle';
+    const requestedOption = [...select.options].find((option) => option.value === requestedProvider && !option.disabled);
+    const paddleFallback = [...select.options].find((option) => option.value === 'paddle' && !option.disabled);
+    const localFallback = [...select.options].find((option) => option.value === 'local' && !option.disabled);
+    select.value = (requestedOption || paddleFallback || localFallback)?.value || 'local';
     const connectedApi = data.providers?.find((provider) => provider.kind === 'api' && provider.available);
     document.querySelector('#engineStatus').textContent = connectedApi
-      ? '기기 OCR·PaddleOCR 또는 연결된 Solar API를 선택할 수 있어요'
-      : '기기 OCR·PaddleOCR를 선택할 수 있어요. Solar API는 키 연결 후 표시돼요.';
+      ? `기본 분석은 ${select.selectedOptions[0]?.textContent || 'PaddleOCR'}예요. 다른 방식도 선택할 수 있어요.`
+      : '기본은 PaddleOCR예요. Solar API는 키 연결 후 사용할 수 있어요.';
   } catch {
     document.querySelector('#engineStatus').textContent = '기기에서 OCR 처리 · 외부 API는 서버 연결 시 추가돼요';
   }
 }
 document.querySelector('#analysisProvider').addEventListener('change', (event) => {
+  localStorage.setItem('ttoBakProvider', event.target.value);
   if (event.target.value === 'local' || event.target.value === 'paddle') document.querySelector('#engineStatus').textContent = '기기에서 OCR 처리 · 이미지가 외부 API로 전송되지 않아요';
   else document.querySelector('#engineStatus').textContent = '선택한 서버 API로 이미지가 전송돼 분석돼요';
 });
@@ -683,7 +691,10 @@ document.querySelector('#practiceButton').addEventListener('click', () => {
 const tabletDialog = document.querySelector('#tabletPracticeDialog');
 const tabletCanvas = document.querySelector('#tabletPracticeCanvas');
 const tabletContext = tabletCanvas.getContext('2d');
+const tabletGuideCanvas = document.querySelector('#tabletGuideCanvas');
+const tabletGuideContext = tabletGuideCanvas.getContext('2d');
 const tabletTextInput = document.querySelector('#tabletPracticeText');
+const tabletContentSelect = document.querySelector('#tabletContentSelect');
 const tabletBoundaryFeedback = document.querySelector('#tabletBoundaryFeedback');
 const tabletOcrFeedback = document.querySelector('#tabletOcrFeedback');
 const tabletConfidence = document.querySelector('#tabletConfidence');
@@ -746,7 +757,7 @@ function drawTabletStroke(ctx, stroke, width, height, lineWidth = 3.5) {
   ctx.stroke();
 }
 
-function drawPracticeGrid(ctx, layout, lines) {
+function drawPracticeGrid(ctx, layout, lines, guideContext = null) {
   const { width, height, cellSize, columns, rowGap, pairHeight } = layout;
   ctx.fillStyle = '#fffefa';
   ctx.fillRect(0, 0, width, height);
@@ -782,17 +793,30 @@ function drawPracticeGrid(ctx, layout, lines) {
         const cell = { left: x, right: x + cellSize, top: answerY, bottom: answerY + cellSize, column, lineIndex, character: characters[column] };
         tabletLayout.answerBands.push(cell);
         if (!/\s/.test(characters[column])) tabletLayout.expectedCells.push(cell);
-        ctx.fillStyle = '#d2dbd1';
-        ctx.fillText(characters[column], x + cellSize / 2, guideY + cellSize / 2 + 1);
+        if (guideContext) {
+          guideContext.save();
+          guideContext.globalAlpha = 0.84;
+          guideContext.fillStyle = '#b5c9b5';
+          guideContext.font = `500 ${Math.max(20, Math.round(cellSize * 0.62))}px "Noto Sans KR", sans-serif`;
+          guideContext.textAlign = 'center';
+          guideContext.textBaseline = 'middle';
+          guideContext.fillText(characters[column], x + cellSize / 2, guideY + cellSize / 2 + 1);
+          guideContext.restore();
+        }
       } else {
         tabletLayout.answerBands.push({ left: x, right: x + cellSize, top: answerY, bottom: answerY + cellSize, column, lineIndex, character: '' });
       }
     }
   });
-  ctx.fillStyle = '#a3ada3';
-  ctx.font = '10px "Noto Sans KR", sans-serif';
-  ctx.textAlign = 'right';
-  ctx.fillText('2×2 작은 칸 한 묶음에 한 글자 · 옅은 칸은 보고 쓰기, 아래 칸은 혼자 쓰기', width - 16, height - 10);
+  if (guideContext) {
+    guideContext.save();
+    guideContext.fillStyle = '#9baa9b';
+    guideContext.font = '10px "Noto Sans KR", sans-serif';
+    guideContext.textAlign = 'right';
+    guideContext.textBaseline = 'alphabetic';
+    guideContext.fillText('2×2 작은 칸 한 묶음에 한 글자 · 옅은 칸은 보고 쓰기, 아래 칸은 혼자 쓰기', width - 16, height - 10);
+    guideContext.restore();
+  }
 }
 
 function updateTabletPageStatus() {
@@ -831,11 +855,14 @@ function renderTabletPractice() {
   tabletLayout = { ...layout, answerBands: [] };
   tabletCanvas.width = Math.round(layout.width * ratio);
   tabletCanvas.height = Math.round(layout.height * ratio);
+  tabletGuideCanvas.width = tabletCanvas.width;
+  tabletGuideCanvas.height = tabletCanvas.height;
   tabletContext.setTransform(ratio, 0, 0, ratio, 0, 0);
+  tabletGuideContext.setTransform(ratio, 0, 0, ratio, 0, 0);
   tabletPages = makeTabletPages(tabletTextInput.value, layout.columns, layout.rowsPerPage);
   while (tabletStrokesByPage.length < tabletPages.length) tabletStrokesByPage.push([]);
   if (tabletPageIndex >= tabletPages.length) tabletPageIndex = tabletPages.length - 1;
-  drawPracticeGrid(tabletContext, layout, tabletPages[tabletPageIndex] || []);
+  drawPracticeGrid(tabletContext, layout, tabletPages[tabletPageIndex] || [], tabletGuideContext);
   (tabletStrokesByPage[tabletPageIndex] || []).forEach((stroke) => drawTabletStroke(tabletContext, stroke, layout.width, layout.height));
   updateTabletPageStatus();
   updateTabletBoundaryFeedback();
@@ -937,6 +964,25 @@ function tabletInkImage() {
   return output.toDataURL('image/png');
 }
 
+function tabletPracticeImageDataURL(scale = 1, mimeType = 'image/png', quality = 0.84) {
+  if (!tabletLayout) return null;
+  const output = document.createElement('canvas');
+  output.width = Math.max(1, Math.round(tabletLayout.width * scale));
+  output.height = Math.max(1, Math.round(tabletLayout.height * scale));
+  const ctx = output.getContext('2d');
+  ctx.scale(scale, scale);
+  const guideCanvas = document.createElement('canvas');
+  guideCanvas.width = output.width;
+  guideCanvas.height = output.height;
+  const guideCtx = guideCanvas.getContext('2d');
+  guideCtx.scale(scale, scale);
+  drawPracticeGrid(ctx, tabletLayout, tabletPages[tabletPageIndex] || [], guideCtx);
+  (tabletStrokesByPage[tabletPageIndex] || []).forEach((stroke) => drawTabletStroke(ctx, stroke, tabletLayout.width, tabletLayout.height));
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(guideCanvas, 0, 0);
+  return output.toDataURL(mimeType, quality);
+}
+
 async function inspectTabletWriting({ automatic = false } = {}) {
   if (tabletInspectBusy) return;
   const provider = document.querySelector('#analysisProvider').value;
@@ -968,17 +1014,54 @@ async function inspectTabletWriting({ automatic = false } = {}) {
       : '글자를 아직 읽지 못했어요. 획을 조금 크게 써보세요.';
     tabletConfidence.textContent = `OCR ${confidencePercent(result.confidence) ?? '—'}% · 목표 일치 ${readable ?? '—'}%`;
     tabletConfidence.title = 'OCR confidence와 목표 문장 일치율은 글씨 모양의 정답 점수가 아닌 참고값입니다.';
-    if (lastAnalysis) {
-      lastAnalysis.tabletBoundaryPercent = Number(tabletBoundaryFeedback.dataset.score || 0);
-      lastAnalysis.tabletExpectedCellsFilled = tabletBoundaryFeedback.dataset.occupancy;
-      lastAnalysis.tabletOcrText = recognized;
-    }
+    saveTabletReportRecord({ result, recognized, readable, targetText: (tabletPages[tabletPageIndex] || []).join('\n') });
   } catch (error) {
     tabletOcrFeedback.textContent = error.message || '검사를 완료하지 못했어요.';
     tabletConfidence.textContent = 'OCR 확인 필요';
   } finally {
     tabletInspectBusy = false;
     document.querySelector('#tabletInspectNow').disabled = false;
+  }
+}
+
+function tabletReportThumbnail() {
+  const maxWidth = 420;
+  const scale = Math.min(1, maxWidth / (tabletLayout?.width || maxWidth));
+  return tabletPracticeImageDataURL(scale, 'image/jpeg', 0.56) || '';
+}
+
+function saveTabletReportRecord({ result, recognized, readable, targetText }) {
+  const recordId = `${tabletSessionId || 'tablet-session'}:${tabletPageIndex}`;
+  const existing = analysisHistory.find((item) => item.id === recordId);
+  const record = {
+    ...(existing || {}),
+    id: recordId,
+    mode: '태블릿 연습',
+    text: recognized,
+    tabletOcrText: recognized,
+    confidence: confidencePercent(result.confidence),
+    targetText: String(targetText || '').trim(),
+    targetMatchPercent: readable,
+    tabletBoundaryPercent: Number.isFinite(Number(tabletBoundaryFeedback.dataset.score)) ? Number(tabletBoundaryFeedback.dataset.score) : null,
+    tabletExpectedCellsFilled: tabletBoundaryFeedback.dataset.occupancy || null,
+    tabletPage: tabletPageIndex + 1,
+    spelling: '',
+    weakCharacters: [],
+    writingImage: tabletReportThumbnail(),
+    provider: result.source || document.querySelector('#analysisProvider').value,
+    createdAt: new Date().toISOString()
+  };
+  analysisHistory = [record, ...analysisHistory.filter((item) => item.id !== recordId)].slice(0, 30);
+  try {
+    localStorage.setItem('ttoBakReports', JSON.stringify(analysisHistory));
+  } catch {
+    analysisHistory = analysisHistory.map((item, index) => index > 4 && item.mode === '태블릿 연습' ? { ...item, writingImage: '' } : item);
+    try {
+      localStorage.setItem('ttoBakReports', JSON.stringify(analysisHistory));
+      showToast('태블릿 결과를 저장했어요. 오래된 미리보기 이미지는 용량을 위해 제외했어요.');
+    } catch {
+      showToast('기기 저장 공간이 부족해 보고서 기록을 저장하지 못했어요.');
+    }
   }
 }
 
@@ -990,8 +1073,11 @@ function scheduleTabletAutoInspect() {
 function openTabletPractice() {
   const initialText = document.querySelector('#practicePrompt').textContent.trim();
   tabletTextInput.value = initialText;
+  const matchingContent = Object.entries(tabletPracticeContents).find(([, item]) => item.text === initialText);
+  tabletContentSelect.value = matchingContent?.[0] || 'custom';
   tabletPageIndex = 0;
   tabletStrokesByPage = [];
+  tabletSessionId = `tablet-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   tabletOcrFeedback.textContent = '글씨를 쓰면 OCR 결과와 목표 글자를 비교해요.';
   tabletConfidence.textContent = '읽힘 —';
   tabletDialog.showModal();
@@ -1010,8 +1096,10 @@ tabletDialog.addEventListener('close', () => {
   clearTimeout(tabletAutoInspectTimer);
 });
 tabletTextInput.addEventListener('input', () => {
+  if (tabletContentSelect.value !== 'custom' && tabletTextInput.value !== tabletPracticeContents[tabletContentSelect.value]?.text) tabletContentSelect.value = 'custom';
   tabletPageIndex = 0;
   tabletStrokesByPage = [];
+  tabletSessionId = `tablet-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   tabletOcrFeedback.textContent = '연습할 글이 바뀌었어요. 첫 페이지부터 다시 써주세요.';
   tabletConfidence.textContent = '읽힘 —';
   renderTabletPractice();
@@ -1068,16 +1156,20 @@ document.querySelector('#tabletClear').addEventListener('click', () => {
   tabletConfidence.textContent = '읽힘 —';
   renderTabletPractice();
 });
-document.querySelector('#tabletSaveImage').addEventListener('click', () => {
+document.querySelector('#tabletSaveImage').addEventListener('click', async () => {
   if (!tabletPageHasInk()) return showToast('먼저 저장할 글씨를 써주세요.');
-  tabletCanvas.toBlob((blob) => {
+  try {
+    const imageData = tabletPracticeImageDataURL(2, 'image/png');
+    const blob = await (await fetch(imageData)).blob();
     if (!blob) return showToast('이미지를 만들지 못했어요. 다시 시도해 주세요.');
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
     link.download = `또박또박-연습-${tabletPageIndex + 1}-${new Date().toISOString().slice(0, 10)}.png`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1200);
-  }, 'image/png');
+  } catch {
+    showToast('이미지를 저장하지 못했어요. 다시 시도해 주세요.');
+  }
 });
 document.querySelector('#tabletInspectNow').addEventListener('click', () => inspectTabletWriting());
 
@@ -1165,6 +1257,9 @@ const weakLetterField = document.querySelector('#weakLetterField');
 const weakLetters = document.querySelector('#weakLetters');
 const worksheetPreview = document.querySelector('#worksheetPreview');
 const worksheetPromptSelect = document.querySelector('#worksheetPromptSelect');
+const squareSizeField = document.querySelector('#squareSizeField');
+const squareSizeSelect = document.querySelector('#squareSizeSelect');
+const squareSizeRatios = [1, 1.33, 1.66, 2];
 const practiceContents = {
   'sentence-spring': { label: '봄이 오면 꽃이 핍니다.', text: '봄이 오면 꽃이 핍니다.', author: '연습 문장' },
   'sentence-school': { label: '학교 가는 길에 새를 보았습니다.', text: '학교 가는 길에 새를 보았습니다.', author: '연습 문장' },
@@ -1207,6 +1302,86 @@ const practiceContents = {
     source: 'https://ko.wikisource.org/wiki/자화상_(윤동주)'
   }
 };
+
+const tabletExtraContents = {
+  'tablet-garden': {
+    label: '작은 텃밭', author: '또박또박 연습 글',
+    text: '우리 집 작은 텃밭에 상추와 토마토를 심었습니다. 아침마다 물을 주고 흙을 살펴봅니다. 햇빛을 받은 잎이 하루하루 자랍니다. 가족과 함께 키운 채소를 수확할 날이 기다려집니다.'
+  },
+  'tablet-rain': {
+    label: '비 오는 날', author: '또박또박 연습 글',
+    text: '창문에 빗방울이 톡톡 떨어집니다. 우산을 쓰고 천천히 길을 걸었습니다. 빗물이 고인 곳에는 작은 동그라미가 생겼습니다. 비가 그친 뒤 맑은 하늘에 무지개가 나타났습니다.'
+  },
+  'tablet-sea': {
+    label: '바닷가 산책', author: '또박또박 연습 글',
+    text: '파란 바다 위로 하얀 파도가 밀려옵니다. 모래 위에는 작은 조개가 반짝입니다. 친구와 발자국을 나란히 남기며 걸었습니다. 바닷바람을 맞으니 마음까지 시원해졌습니다.'
+  },
+  'tablet-neighborhood': {
+    label: '우리 동네', author: '또박또박 연습 글',
+    text: '우리 동네에는 빵집과 도서관이 있습니다. 아침이면 가게 문이 하나씩 열립니다. 이웃들은 서로 반갑게 인사를 나눕니다. 깨끗한 길을 함께 가꾸며 즐겁게 살아갑니다.'
+  },
+  'tablet-stars': {
+    label: '별이 빛나는 밤', author: '또박또박 연습 글',
+    text: '해가 지고 하늘이 어두워지면 별이 하나씩 보입니다. 작은 별과 큰 별이 반짝입니다. 나는 가장 밝은 별을 찾아봅니다. 조용한 밤하늘을 바라보며 내일 할 일을 생각합니다.'
+  },
+  'tablet-market': {
+    label: '시장 구경', author: '또박또박 연습 글',
+    text: '시장에는 여러 가지 과일과 채소가 가득합니다. 빨간 사과와 노란 배가 바구니에 담겨 있습니다. 상인 아저씨가 환한 목소리로 손님을 맞이합니다. 필요한 것을 고르고 감사 인사를 했습니다.'
+  },
+  'tablet-bicycle': {
+    label: '안전한 자전거 타기', author: '또박또박 연습 글',
+    text: '자전거를 탈 때에는 헬멧을 꼭 씁니다. 출발하기 전에 브레이크와 바퀴를 확인합니다. 길에서는 천천히 달리고 사람을 조심합니다. 안전 약속을 지키면 모두가 즐겁게 탈 수 있습니다.'
+  },
+  'tablet-water': {
+    label: '물을 아껴 써요', author: '또박또박 연습 글',
+    text: '물은 사람과 동물과 식물에게 꼭 필요합니다. 이를 닦을 때에는 수도꼭지를 잠급니다. 물을 아껴 쓰면 깨끗한 물을 오래 지킬 수 있습니다. 작은 습관을 오늘부터 함께 실천해요.'
+  },
+  'tablet-sprout': {
+    label: '새싹 관찰 일기', author: '또박또박 연습 글',
+    text: '화분에 강낭콩 씨앗을 심었습니다. 며칠 뒤 흙 사이로 초록 싹이 올라왔습니다. 줄기는 햇빛을 향해 조금씩 자랍니다. 매일 달라지는 모습을 그림과 글로 기록합니다.'
+  },
+  'tablet-paperplane': {
+    label: '종이비행기 만들기', author: '또박또박 연습 글',
+    text: '종이를 반으로 접고 양쪽 모서리를 맞춥니다. 날개를 가지런히 접으면 종이비행기가 완성됩니다. 운동장에서 바람을 살펴 힘껏 날렸습니다. 친구의 비행기와 누가 더 멀리 가는지 살펴보았습니다.'
+  }
+};
+
+const tabletPracticeContents = { ...practiceContents, ...tabletExtraContents };
+
+function populateTabletContents() {
+  tabletContentSelect.replaceChildren();
+  const existing = document.createElement('optgroup');
+  existing.label = '기본 연습 글';
+  Object.entries(practiceContents).forEach(([id, item]) => existing.append(new Option(item.label, id)));
+  const extra = document.createElement('optgroup');
+  extra.label = '새 연습 글 10가지';
+  Object.entries(tabletExtraContents).forEach(([id, item]) => extra.append(new Option(item.label, id)));
+  tabletContentSelect.append(existing, extra, new Option('직접 입력하기', 'custom'));
+}
+
+populateTabletContents();
+
+function setTabletContent(value) {
+  const content = tabletPracticeContents[value];
+  if (content) tabletTextInput.value = content.text;
+  tabletPageIndex = 0;
+  tabletStrokesByPage = [];
+  tabletSessionId = `tablet-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  tabletOcrFeedback.textContent = '연습할 글이 바뀌었어요. 새 페이지에서 써보세요.';
+  tabletConfidence.textContent = '읽힘 —';
+  renderTabletPractice();
+}
+
+tabletContentSelect.addEventListener('change', () => {
+  if (tabletContentSelect.value === 'custom') {
+    tabletTextInput.value = '';
+    tabletPageIndex = 0;
+    tabletStrokesByPage = [];
+    tabletSessionId = `tablet-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    renderTabletPractice();
+    tabletTextInput.focus();
+  } else setTabletContent(tabletContentSelect.value);
+});
 
 function worksheetContent(type, value) {
   if (type === 'trace') return '';
@@ -1283,14 +1458,21 @@ function buildWorksheetHTML({ forPrint = false } = {}) {
     if (forPrint) return pages.join('');
     return `${pageCount > 1 ? `<div class="diagnostic-preview-note">큰 글씨 칸으로 A4 ${pageCount}장을 만들어요. 현재 미리보기는 첫 장입니다.</div>` : ''}<div class="worksheet-preview trace-preview-page">${pages[0]}</div>`;
   }
-  const squareMarkup = type === 'square' ? Array.from({ length: 13 }, () => `<div class="practice-square-row">${Array.from({ length: 10 }, () => '<span class="practice-char-cell"><i></i><i></i><i></i><i></i><b></b></span>').join('')}</div>`).join('') : '';
+  const squareRatio = squareSizeRatios.includes(Number(squareSizeSelect.value)) ? Number(squareSizeSelect.value) : 1;
+  const squareCellPx = Math.round(23 * squareRatio);
+  const squareCellMm = (17 * squareRatio).toFixed(2);
+  const squareColumns = Math.max(4, Math.floor(184 / (17 * squareRatio)));
+  const squareRows = Math.max(4, Math.floor(246 / (17 * squareRatio)));
+  const squareStyle = `--square-cell-px:${squareCellPx}px;--square-cell-mm:${squareCellMm}mm`;
+  const squareMarkup = type === 'square' ? Array.from({ length: squareRows }, () => `<div class="practice-square-row">${Array.from({ length: squareColumns }, () => '<span class="practice-char-cell"><i></i><i></i><i></i><i></i><b></b></span>').join('')}</div>`).join('') : '';
   const instruction = type === 'weak' ? '분석 결과에서 다시 연습하면 좋은 글자예요. 옅은 글씨를 따라 쓴 뒤 빈 사각 칸에 써봐요.' : type === 'trace' ? '옅은 글씨를 2×2 사각 묶음마다 따라 쓴 뒤, 아래 칸에 혼자 써봐요.' : type === 'square' ? '2×2 작은 칸 한 묶음에 글자 하나씩, 가운데에 맞춰 써봐요.' : '칸 안에 글씨를 알맞은 크기로 써봐요.';
-  return `<div class="${forPrint ? 'print-page' : ''} ${type === 'square' ? 'square-print-page' : ''}"><h3>${title}</h3><div class="worksheet-meta"><span>이름: __________________</span><span>날짜: ______년 ___월 ___일</span></div><p class="worksheet-instruction">${instruction}</p>${attribution}${worksheetContent(type, value)}${type === 'square' ? `<div class="square-worksheet-grid">${squareMarkup}</div>` : Array.from({ length: rows }, () => '<div class="worksheet-row"></div>').join('')}<p class="worksheet-preview-foot">또박또박 · 한 글자씩 천천히, 읽기 쉽게 써요.</p></div>`;
+  return `<div class="${forPrint ? 'print-page' : ''} ${type === 'square' ? 'square-print-page' : ''}" ${type === 'square' ? `style="${squareStyle}" data-square-ratio="${squareRatio}"` : ''}><h3>${title}</h3><div class="worksheet-meta"><span>이름: __________________</span><span>날짜: ______년 ___월 ___일</span></div><p class="worksheet-instruction">${instruction}</p>${attribution}${worksheetContent(type, value)}${type === 'square' ? `<p class="square-size-note">${squareRatio === 2 ? '가장 큰 4단계' : `${squareSizeRatios.indexOf(squareRatio) + 1}단계`} · 한 글자 칸 ${squareRatio}배</p><div class="square-worksheet-grid">${squareMarkup}</div>` : Array.from({ length: rows }, () => '<div class="worksheet-row"></div>').join('')}<p class="worksheet-preview-foot">또박또박 · 한 글자씩 천천히, 읽기 쉽게 써요.</p></div>`;
 }
 
 function refreshWorksheet() {
   const type = worksheetType.value;
   weakLetterField.classList.toggle('hidden', type !== 'weak');
+  squareSizeField.classList.toggle('hidden', type !== 'square');
   if (type === 'weak' && !weakLetters.value && lastAnalysis?.weakCharacters?.length) weakLetters.value = lastAnalysis.weakCharacters.join('、 ');
   worksheetText.disabled = type === 'diagnostic' || type === 'weak' || worksheetPromptSelect.value !== 'custom';
   worksheetPreview.innerHTML = buildWorksheetHTML();
@@ -1309,6 +1491,7 @@ document.querySelector('#printWeakWorksheet').addEventListener('click', () => {
   worksheetDialog.showModal();
 });
 worksheetType.addEventListener('change', refreshWorksheet);
+squareSizeSelect.addEventListener('change', refreshWorksheet);
 weakLetters.addEventListener('input', refreshWorksheet);
 worksheetPromptSelect.addEventListener('change', () => {
   worksheetText.value = worksheetPromptSelect.value === 'custom' ? '' : (practiceContents[worksheetPromptSelect.value]?.text || '');
@@ -1325,13 +1508,17 @@ document.querySelector('#printWorksheet').addEventListener('click', () => {
 });
 
 function buildReportHTML() {
-  const entry = lastAnalysis || analysisHistory[0];
+  const entry = analysisHistory[0] || lastAnalysis;
   const average = analysisHistory.length
     ? Math.round(analysisHistory.reduce((sum, item) => sum + (Number.isFinite(item.confidence) ? item.confidence : 0), 0) / analysisHistory.length)
     : null;
   const weak = [...new Set(analysisHistory.flatMap((item) => item.weakCharacters || []))].slice(0, 10);
+  const tabletEntries = analysisHistory.filter((item) => item.mode === '태블릿 연습').slice(0, 5);
   const timestamp = entry ? new Date(entry.createdAt).toLocaleString('ko-KR', { dateStyle: 'long', timeStyle: 'short' }) : new Date().toLocaleDateString('ko-KR');
-  return `<div class="${document.querySelector('#printStage').innerHTML ? 'print-report' : ''}"><div class="report-cover"><span class="report-overline">TTOBAK TTOBAK · WRITING REPORT</span><h3>나의 글씨 연습 결과</h3><p>작성일 ${timestamp} · 연습 기록 ${analysisHistory.length}회</p></div><div class="report-stats"><div class="report-stat"><span>최근 읽힘 인식률</span><b>${entry?.confidence ?? '—'}${entry?.confidence == null ? '' : '%'}</b></div><div class="report-stat"><span>누적 분석 횟수</span><b>${analysisHistory.length}회</b></div><div class="report-stat"><span>연습이 필요한 글자</span><b>${weak.length}개</b></div></div><section class="report-section"><h4>최근 글씨 읽기 결과</h4><p>${escapeHTML(entry?.text || '아직 분석한 글씨가 없어요. 글씨를 분석하면 결과가 여기에 기록됩니다.')}</p></section><section class="report-section"><h4>맞춤법·문장 피드백</h4><p>${escapeHTML(entry?.spelling || '아직 맞춤법 피드백이 없습니다.')}</p></section><section class="report-section"><h4>다시 연습해 볼 글자</h4><p>${weak.length ? weak.map(escapeHTML).join('　') : '분석 결과가 쌓이면 연습할 글자를 모아 보여드려요.'}</p></section><section class="report-section"><h4>연습 기록</h4><ul>${analysisHistory.slice(0, 8).map((item) => `<li>${new Date(item.createdAt).toLocaleDateString('ko-KR')} · ${escapeHTML(item.text || '인식된 글자 없음')} · 인식률 ${item.confidence ?? '측정 불가'}${item.confidence == null ? '' : '%'}</li>`).join('') || '<li>아직 기록이 없습니다.</li>'}</ul></section><p class="report-note">인식률은 OCR이 글씨를 읽은 정도이며, 글씨 모양이나 맞춤법 전체를 평가하는 공인 점수가 아닙니다. AI 피드백은 참고용으로 확인해 주세요.</p></div>`;
+  const tabletMarkup = tabletEntries.length
+    ? tabletEntries.map((item) => `<article class="report-tablet-entry"><div class="report-tablet-entry-head"><b>${new Date(item.createdAt).toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' })} · 태블릿 ${item.tabletPage || 1}쪽</b><span>OCR ${item.confidence ?? '—'}${item.confidence == null ? '' : '%'}</span></div><p><b>따라 쓴 글</b> ${escapeHTML(item.targetText || '연습 글 정보 없음')}</p><p><b>읽힌 글</b> ${escapeHTML(item.tabletOcrText || item.text || '글자를 읽지 못했어요.')}</p><div class="report-tablet-metrics"><span>칸 안쪽 획 ${item.tabletBoundaryPercent ?? '—'}%</span><span>목표 칸 채움 ${item.tabletExpectedCellsFilled ? `${item.tabletExpectedCellsFilled}%` : '—'}</span><span>목표 글 일치 ${item.targetMatchPercent ?? '—'}%</span></div>${item.writingImage ? `<img class="report-tablet-image" src="${item.writingImage}" alt="태블릿 연습 필기 이미지" />` : ''}</article>`).join('')
+    : '<p>태블릿 연습을 마치고 OCR 검사를 하면 쓴 글씨와 검사 결과가 여기에 기록됩니다.</p>';
+  return `<div class="${document.querySelector('#printStage').innerHTML ? 'print-report' : ''}"><div class="report-cover"><span class="report-overline">TTOBAK TTOBAK · WRITING REPORT</span><h3>나의 글씨 연습 결과</h3><p>작성일 ${timestamp} · 연습 기록 ${analysisHistory.length}회</p></div><div class="report-stats"><div class="report-stat"><span>최근 읽힘 인식률</span><b>${entry?.confidence ?? '—'}${entry?.confidence == null ? '' : '%'}</b></div><div class="report-stat"><span>누적 분석 횟수</span><b>${analysisHistory.length}회</b></div><div class="report-stat"><span>연습이 필요한 글자</span><b>${weak.length}개</b></div></div><section class="report-section"><h4>최근 글씨 읽기 결과${entry?.mode === '태블릿 연습' ? ' · 태블릿' : ''}</h4><p>${escapeHTML(entry?.text || '아직 분석한 글씨가 없어요. 글씨를 분석하면 결과가 여기에 기록됩니다.')}</p></section><section class="report-section"><h4>맞춤법·문장 피드백</h4><p>${escapeHTML(entry?.spelling || '아직 맞춤법 피드백이 없습니다.')}</p></section><section class="report-section"><h4>태블릿 연습 결과 및 필기 이미지</h4>${tabletMarkup}</section><section class="report-section"><h4>다시 연습해 볼 글자</h4><p>${weak.length ? weak.map(escapeHTML).join('　') : '분석 결과가 쌓이면 연습할 글자를 모아 보여드려요.'}</p></section><section class="report-section"><h4>연습 기록</h4><ul>${analysisHistory.slice(0, 8).map((item) => `<li>${new Date(item.createdAt).toLocaleDateString('ko-KR')} · ${item.mode === '태블릿 연습' ? '태블릿 연습' : 'OCR 분석'} · ${escapeHTML(item.text || '인식된 글자 없음')} · 인식률 ${item.confidence ?? '측정 불가'}${item.confidence == null ? '' : '%'}</li>`).join('') || '<li>아직 기록이 없습니다.</li>'}</ul></section><p class="report-note">인식률은 OCR이 글씨를 읽은 정도이며, 글씨 모양이나 맞춤법 전체를 평가하는 공인 점수가 아닙니다. 태블릿 칸 안쪽 비율과 목표 글자 일치율도 참고값입니다.</p></div>`;
 }
 
 function refreshReport() {

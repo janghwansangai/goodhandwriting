@@ -94,7 +94,7 @@
             </div>
             <div class="engine-setting">
               <div class="engine-copy"><span class="engine-icon"><svg viewBox="0 0 24 24"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1m0-12.8-2.1 2.1m-8.6 8.6-2.1 2.1"/><circle cx="12" cy="12" r="4"/></svg></span><span><b>분석 방식</b><small id="engineStatus">기기에서 OCR 처리 · 사진은 외부로 보내지 않아요</small></span></div>
-              <select id="analysisProvider" aria-label="글씨 분석 방식"><option value="local">기기에서 분석</option></select>
+              <select id="analysisProvider" aria-label="글씨 분석 방식"><option value="paddle" selected>PaddleOCR 한국어 모델 · 기본</option></select>
             </div>
           </section>
 
@@ -104,7 +104,7 @@
               <div class="result-empty" id="resultEmpty">
                 <div class="empty-illustration" aria-hidden="true"><div class="empty-paper"><span></span><span></span><span></span><i>✎</i></div><div class="empty-spark spark-one">✦</div><div class="empty-spark spark-two">✦</div></div>
                 <h2>글씨를 쓰면<br />여기에 결과가 보여요</h2>
-                <p>기기 OCR로 읽힌 글자와 인식률을<br class="desktop-only" /> 확인하고, 다시 연습할 글자를 골라요.</p>
+                <p>PaddleOCR가 읽은 글자와 인식률을<br class="desktop-only" /> 확인하고, 다시 연습할 글자를 골라요.</p>
                 <div class="empty-checklist"><span><i>✓</i> 읽힌 글자</span><span><i>✓</i> 인식률</span><span><i>✓</i> 다시 쓸 글자</span></div>
               </div>
               <div class="result-content hidden" id="resultContent">
@@ -162,8 +162,8 @@
     </dialog>
     <dialog id="tabletPracticeDialog" class="tablet-practice-dialog">
       <header class="tablet-practice-header"><a class="brand" href="#top"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M10 9.5h20M10 20h20M10 30.5h20"/><path d="M14 6v27M26 6v27"/><circle cx="20" cy="20" r="16"/></svg></span><span class="brand-name">또박또박<span class="brand-dot">.</span></span></a><div class="tablet-practice-title"><span>태블릿 글씨 연습</span><small id="tabletPracticePageLabel">1 / 1</small></div><button id="tabletPracticeClose" class="dialog-close" type="button" aria-label="닫기">×</button></header>
-      <div class="tablet-practice-controls"><label for="tabletPracticeText">따라 쓸 글</label><textarea id="tabletPracticeText" rows="2" aria-label="태블릿 연습 문장"></textarea><div class="tablet-page-controls"><button id="tabletPrevPage" type="button" aria-label="이전 페이지">←</button><span id="tabletPageCount">1 / 1</span><button id="tabletNextPage" type="button" aria-label="다음 페이지">→</button></div></div>
-      <div class="tablet-board-wrap"><canvas id="tabletPracticeCanvas" aria-label="사각 칸 태블릿 글씨 연습판"></canvas></div>
+      <div class="tablet-practice-controls"><label for="tabletContentSelect">따라 쓸 글</label><select id="tabletContentSelect" aria-label="태블릿 연습 글 종류"></select><textarea id="tabletPracticeText" rows="2" aria-label="태블릿 연습 문장"></textarea><div class="tablet-page-controls"><button id="tabletPrevPage" type="button" aria-label="이전 페이지">←</button><span id="tabletPageCount">1 / 1</span><button id="tabletNextPage" type="button" aria-label="다음 페이지">→</button></div></div>
+      <div class="tablet-board-wrap"><div class="tablet-canvas-stack"><canvas id="tabletPracticeCanvas" aria-label="사각 칸 태블릿 글씨 연습판"></canvas><canvas id="tabletGuideCanvas" class="tablet-guide-canvas" aria-hidden="true"></canvas></div></div>
       <section class="tablet-check-panel" aria-live="polite"><div class="tablet-check-item"><span class="tablet-check-symbol">□</span><div><b>칸 안에 썼는지</b><p id="tabletBoundaryFeedback">글씨를 쓰면 칸 경계를 바로 확인해요.</p></div></div><div class="tablet-check-item"><span class="tablet-check-symbol">가</span><div><b>OCR로 읽힌 결과</b><p id="tabletOcrFeedback">글씨를 쓰면 읽힘을 확인할 수 있어요.</p></div></div><div class="tablet-confidence" id="tabletConfidence">읽힘 —</div><small class="tablet-check-note">칸 경계·OCR 읽힘을 나눠 보여주는 참고 결과예요. 글씨 모양의 공식 점수는 아니에요.</small></section>
       <div class="tablet-practice-actions"><div class="tablet-action-group"><button id="tabletUndo" type="button">한 획 되돌리기</button><button id="tabletClear" type="button">이 페이지 지우기</button></div><div class="tablet-action-group"><button id="tabletSaveImage" type="button">이미지 저장</button><button id="tabletInspectNow" class="tablet-inspect-button" type="button">지금 검사</button></div></div>
     </dialog>
@@ -172,6 +172,7 @@
       <p class="dialog-description">용지 종류와 연습할 글을 고른 다음 인쇄하거나 PDF로 저장해요.</p>
       <div class="builder-controls">
         <label class="field-label" for="worksheetType">용지 종류</label><select id="worksheetType"><option value="blank">빈용지 · 자유롭게 쓰기</option><option value="square">사각 칸 공책 · 바른 글씨</option><option value="trace">따라쓰기 · 옅은 글씨 + 사각 칸</option><option value="diagnostic">바른 글씨 진단용 · 기본 자모</option><option value="weak">어려운 글자만 연습</option></select>
+        <div id="squareSizeField" class="square-size-field hidden"><label for="squareSizeSelect">한 글자 칸 크기</label><select id="squareSizeSelect"><option value="1">1단계 · 기본</option><option value="1.33">2단계 · 1.33배</option><option value="1.66">3단계 · 1.66배</option><option value="2">4단계 · 2배</option></select><small>바깥 한 칸에 한 글자, 안쪽은 2×2 보조 칸이에요.</small></div>
         <label class="field-label" for="worksheetPromptSelect">연습 내용 고르기</label><select id="worksheetPromptSelect"><option value="sentence-spring">봄이 오면 꽃이 핍니다 · 문장</option><option value="poem-seosi">서시 · 윤동주</option><option value="poem-jindallae">진달래꽃 · 김소월</option><option value="poem-omaya">엄마야 누나야 · 김소월</option><option value="poem-newroad">새로운 길 · 윤동주</option><option value="poem-sanyuhwa">산유화 · 김소월</option><option value="poem-bluegrape">청포도 · 이육사</option><option value="poem-selfportrait">자화상 · 윤동주</option><option value="sentence-school">학교 가는 길에 새를 보았습니다 · 문장</option><option value="sentence-friends">친구와 사이좋게 지내요 · 문장</option><option value="sentence-family">우리 가족은 함께 산책을 합니다 · 문장</option><option value="sentence-book">책을 읽고 생각을 나누었습니다 · 문장</option><option value="custom">직접 입력하기</option></select>
         <label class="field-label" for="worksheetText">직접 입력</label><textarea id="worksheetText" rows="2" placeholder="연습할 문장이나 글을 입력해 주세요.">봄이 오면 꽃이 핍니다.</textarea>
         <div id="weakLetterField" class="hidden"><label class="field-label" for="weakLetters">다시 연습할 글자</label><input id="weakLetters" type="text" placeholder="예: 봄, 꽃, 학교" /><small>분석에서 찾은 글자를 자동으로 채우며 직접 수정할 수도 있어요.</small></div>
