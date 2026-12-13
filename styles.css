@@ -615,3 +615,48 @@ html:has(dialog[open]) { overflow: hidden; overscroll-behavior: none; }
   .board-main-actions .btn.soft { padding: 0 9px; font-size: 13.5px; }
 }
 
+/* ---------- 칸 연습 판이 흔들리지 않게 (2026-12-13)
+   쓰고 나면 판 아래 안내 글이 한 줄 늘거나, '결과 보기'가 생기며 '지금 검사' 글자가 두 줄로 꺾여
+   판 높이가 줄고 → 줄 수가 4↔3으로 바뀌며 화면이 흔들렸습니다. 버튼 줄과 안내 칸의 높이를 고정합니다. */
+.board-foot .btn { white-space: nowrap; }
+.board-foot { overflow-x: auto; scrollbar-width: none; }
+.board-foot::-webkit-scrollbar { display: none; }
+.board-dialog .board-foot, .board-dialog .board-foot * { touch-action: pan-x; }
+.tablet-check-item p { height: calc(1.45em * 3); overflow-y: auto; overscroll-behavior: contain; } /* 넘치는 안내는 칸 안에서 위아래로 밀어 봅니다. */
+@media (max-width: 599px) {
+  .label-long { display: none; }
+  .tablet-check-item p { height: calc(1.35em * 3); }
+}
+
+/* ---------- 학생 폰으로 열기(QR) (2026-12-13) ---------- */
+.qr-body { justify-items: center; gap: 10px; padding-top: 12px; text-align: center; }
+.qr-target { display: flex; align-items: center; gap: 8px; justify-self: stretch; color: var(--muted); font-size: 14px; font-weight: 700; }
+.qr-target select { flex: 1; min-height: 42px; }
+.qr-image { width: min(72vw, 300px); aspect-ratio: 1; padding: 6px; border: 1px solid var(--line); border-radius: 16px; background: #fff; }
+.qr-dialog { max-width: 100vw; }
+/* 앱 아이콘용 svg 규칙(테두리 선·둥근 모서리)이 QR에 묻으면 칸이 뭉개져 읽히지 않습니다. */
+.qr-image svg { display: block; width: 100%; height: 100%; stroke: none; }
+.qr-url { max-width: 100%; color: var(--ink); font-size: 16px; font-weight: 800; overflow-wrap: anywhere; }
+.qr-note { color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+.qr-actions { display: flex; gap: 8px; justify-self: stretch; }
+.qr-actions .btn { flex: 1; }
+/* 크게 보기: 교실 화면(TV·프로젝터)에 띄워 뒷자리에서도 찍을 수 있게 */
+.qr-dialog.qr-big { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border-radius: 0; }
+.qr-dialog.qr-big .sheet-body { flex: 1; align-content: center; }
+.qr-dialog.qr-big .qr-image { width: min(86vw, calc(100dvh - 260px)); min-width: 220px; }
+.qr-dialog.qr-big .qr-url { font-size: clamp(18px, 3vw, 30px); }
+.qr-dialog.qr-big .qr-target { display: none; }
+.qr-dialog.qr-big .qr-actions, .qr-dialog.qr-big .qr-note { width: min(560px, 100%); justify-self: center; }
+
+/* ---------- AI에게 물어보기(선택 기능) (2026-12-13) ---------- */
+.ask-ai-dialog { max-width: 100vw; }
+.ask-ai-body { gap: 10px; padding-top: 12px; }
+.ask-ai-label { font-size: 14px; font-weight: 800; }
+.ask-ai-label small { color: var(--muted); font-weight: 500; }
+.ask-ai-body textarea { min-height: 190px; font-size: 14px; line-height: 1.55; resize: vertical; }
+.ask-ai-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.ask-ai-row .btn { flex: 1 1 0; min-width: 0; white-space: nowrap; }
+.ask-ai-step { color: var(--ink); font-size: 13.5px; font-weight: 700; }
+.ask-ai-note { color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+@media (pointer: coarse) { .ask-ai-body textarea { font-size: 16px; } }
+

@@ -10,7 +10,7 @@ await rm(dist, { recursive: true, force: true });
 await mkdir(join(dist, 'assets'), { recursive: true });
 await mkdir(join(dist, 'ai-images'), { recursive: true });
 
-for (const file of ['index.html', 'styles.css', 'worksheet.css', 'korean-check.js', 'ink-guard.js', 'pdf-export.js', 'app.js', 'challenge.js', 'paddle-runtime.js']) {
+for (const file of ['index.html', 'styles.css', 'worksheet.css', 'korean-check.js', 'ink-guard.js', 'pdf-export.js', 'qr-code.js', 'app.js', 'challenge.js', 'paddle-runtime.js']) {
   await cp(join(root, file), join(dist, file));
 }
 const paddleAssets = join(root, 'node_modules/@paddleocr/paddleocr-js/dist/assets');
@@ -34,4 +34,4 @@ await writeFile(join(dist, '_headers'), `/*
 /models/*
   Cache-Control: public, max-age=604800
 `);
-console.log(`dist/ 준비 완료: 앱 파일 9개, OCR worker ${workers.length}개, OCR 모델 2개, 샘플 ${samples.length}장`);
+console.log(`dist/ 준비 완료: 앱 파일 10개, OCR worker ${workers.length}개, OCR 모델 2개, 샘플 ${samples.length}장`);

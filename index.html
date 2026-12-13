@@ -23,6 +23,7 @@
         </nav>
         <div class="header-actions">
           <button id="penModeBadge" class="pen-badge hidden" type="button" aria-label="펜 전용 모드 켜짐. 누르면 설정을 열어요."><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16.5-.8 4.3 4.3-.8L20 7.5 16.5 4 4 16.5Z"/></svg><span>펜 모드</span></button>
+          <button id="openQr" class="icon-button" type="button" aria-label="학생 폰으로 열기 (QR 코드)" title="학생 폰으로 열기 (QR 코드)"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1"/><path d="M14 14h2.5v2.5H14zM18 18h2.5v2.5H18zM14 19.5v1M19.5 14v1.5M17 17v.01"/></svg></button>
           <button id="openSettings" class="icon-button" type="button" aria-label="설정"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg></button>
         </div>
       </header>
@@ -117,6 +118,11 @@
                   <div class="result-block shape-note">
                     <div class="block-head"><h3>글자 모양</h3></div>
                     <p id="shapeFeedback" class="muted small">읽힘과 모양은 달라요. ‘칸 연습’에서 크기·가운데 맞춤을 살펴볼 수 있어요.</p>
+                  </div>
+                  <div class="result-block ask-ai-box hidden" id="askAiBox">
+                    <div class="block-head"><h3>AI에게 더 물어보기</h3></div>
+                    <p class="muted small">이 결과로 질문을 만들어 복사해요. 내 구독 계정으로 ChatGPT·Claude·Gemini에 붙여 넣으면 더 자세한 피드백을 받을 수 있어요.</p>
+                    <div class="button-row"><button id="askAiOpen" class="btn soft" type="button">질문 만들기</button></div>
                   </div>
                 </div>
                 <div class="result-error hidden" id="resultError"><span class="error-icon" aria-hidden="true">!</span><h3>검사를 마치지 못했어요</h3><p id="errorMessage">잠시 후 다시 해 주세요.</p><button id="retryButton" class="btn soft" type="button">다시 검사</button></div>
@@ -216,6 +222,10 @@
           <p id="engineStatus" class="muted small">기기 안에서 읽어요 · 사진을 밖으로 보내지 않아요</p>
         </section>
         <section class="setting-group">
+          <h3>AI에게 물어보기</h3>
+          <label class="switch-row"><input id="askAiToggle" type="checkbox" /><span class="switch" aria-hidden="true"></span><span><b>질문 복사 단추 보이기</b><small>검사 결과에 ‘AI에게 더 물어보기’를 보여 줘요. 질문을 복사해 ChatGPT·Claude·Gemini에 붙여 넣어요. 로그인과 구독은 그 서비스에서 직접 하고, 이 앱은 계정 정보를 받지 않아요.</small></span></label>
+        </section>
+        <section class="setting-group">
           <h3>펜 · 손 터치</h3>
           <label class="switch-row"><input id="palmGuardToggle" type="checkbox" checked /><span class="switch" aria-hidden="true"></span><span><b>손바닥 거르기</b><small>손을 화면에 대고 써도 쓰는 손가락·펜만 글씨로 받아요. 휴대폰·태블릿·터치 모니터 모두 해당돼요.</small></span></label>
           <label class="field-inline" for="penModeSelect"><span><b>펜 전용 모드</b><small>펜을 쓰는 동안 손바닥·손가락 터치는 글씨로 쓰지 않아요.</small></span>
@@ -274,8 +284,8 @@
         <div class="tablet-confidence" id="tabletConfidence">읽힘 —</div>
       </section>
       <footer class="board-foot">
-        <div class="tool-group"><button id="tabletUndo" class="btn soft" type="button">되돌리기</button><button id="tabletClear" class="btn soft" type="button">이 쪽 지우기</button><button id="tabletSaveImage" class="btn soft" type="button">저장</button></div>
-        <div class="tool-group board-main-actions"><button id="showTabletCoachResult" class="btn soft hidden" type="button">결과 보기</button><button id="tabletInspectNow" class="btn primary" type="button">지금 검사</button></div>
+        <div class="tool-group"><button id="tabletUndo" class="btn soft" type="button">되돌리기</button><button id="tabletClear" class="btn soft" type="button" aria-label="이 쪽 지우기"><span class="label-long">이 쪽 </span>지우기</button><button id="tabletSaveImage" class="btn soft" type="button">저장</button></div>
+        <div class="tool-group board-main-actions"><button id="showTabletCoachResult" class="btn soft hidden" type="button" aria-label="결과 보기">결과<span class="label-long"> 보기</span></button><button id="tabletInspectNow" class="btn primary" type="button">지금 검사</button></div>
       </footer>
     </dialog>
 
@@ -293,6 +303,29 @@
     </dialog>
 
     <!-- 도전 성공 축하 -->
+    <dialog id="askAiDialog" class="sheet-dialog ask-ai-dialog" aria-labelledby="askAiTitle">
+      <div class="sheet-head"><h2 id="askAiTitle">AI에게 물어보기</h2><button id="askAiClose" class="icon-button" type="button" aria-label="닫기">×</button></div>
+      <div class="sheet-body ask-ai-body">
+        <label class="ask-ai-label" for="askAiText">보낼 질문 <small>(고쳐 써도 돼요)</small></label>
+        <textarea id="askAiText" rows="9" spellcheck="false"></textarea>
+        <div class="ask-ai-row"><button id="askAiCopy" class="btn primary" type="button">질문 복사</button><button id="askAiCopyImage" class="btn soft" type="button">글씨 사진 복사</button></div>
+        <p class="ask-ai-step">복사한 뒤 열어서 붙여 넣으세요. 사진도 함께 붙여 넣으면 글씨 모양까지 봐 줘요.</p>
+        <div class="ask-ai-row ask-ai-links"><button class="btn soft" type="button" data-ask-ai="chatgpt">ChatGPT 열기</button><button class="btn soft" type="button" data-ask-ai="claude">Claude 열기</button><button class="btn soft" type="button" data-ask-ai="gemini">Gemini 열기</button></div>
+        <p class="ask-ai-note">로그인과 구독은 각 서비스에서 직접 해요. 이 앱은 계정 정보를 받지 않아요. AI 서비스마다 나이 제한이 있어요(예: ChatGPT 만 13세 이상·보호자 동의, Claude 만 18세 이상). 학생은 선생님·보호자와 함께 쓰고, 이름 같은 개인정보는 넣지 마세요. AI의 답도 참고용이에요.</p>
+      </div>
+    </dialog>
+
+    <dialog id="qrDialog" class="sheet-dialog qr-dialog" aria-labelledby="qrDialogTitle">
+      <div class="sheet-head"><h2 id="qrDialogTitle">학생 폰으로 열기</h2><button id="qrDialogClose" class="icon-button" type="button" aria-label="닫기">×</button></div>
+      <div class="sheet-body qr-body">
+        <label class="qr-target">처음 열 화면 <select id="qrTarget"><option value="">쓰고 검사받기</option><option value="#challenge">바른 글씨 도전</option><option value="#worksheet">연습지</option></select></label>
+        <div id="qrImage" class="qr-image"></div>
+        <p id="qrUrl" class="qr-url"></p>
+        <p id="qrNote" class="qr-note">휴대폰 카메라로 QR을 비추면 바로 열려요. 설치나 로그인은 필요 없어요.</p>
+        <div class="qr-actions"><button id="qrCopy" class="btn soft" type="button">주소 복사</button><button id="qrBig" class="btn primary" type="button">크게 보기</button></div>
+      </div>
+    </dialog>
+
     <dialog id="pdfDialog" class="sheet-dialog pdf-dialog" aria-labelledby="pdfDialogTitle">
       <div class="sheet-head"><h2 id="pdfDialogTitle">PDF로 저장</h2><button id="pdfDialogClose" class="icon-button" type="button" aria-label="닫기">×</button></div>
       <div class="sheet-body"><p id="pdfDialogText" aria-live="polite">PDF를 만들고 있어요…</p><button id="pdfSaveButton" class="btn primary block" type="button" disabled>PDF 저장 · 공유</button></div>
@@ -316,6 +349,7 @@
     <script src="/korean-check.js" defer></script>
     <script src="/ink-guard.js" defer></script>
     <script src="/pdf-export.js" defer></script>
+    <script src="/qr-code.js" defer></script>
     <script src="/app.js" defer></script>
     <script src="/challenge.js" defer></script>
     <script type="module" src="/paddle-runtime.js"></script>

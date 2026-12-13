@@ -26,6 +26,7 @@ let tesseractWorkerPromise = null;
 let paddleOcrPromise = null;
 let paddleOcrInstance = null;
 let lastAnalysis = null;
+let askAiImage = ''; // 'AI에게 물어보기'에서 복사할 글씨 사진(마지막 검사에 쓴 그림)
 let solarProofreadAvailable = false;
 let practicingCharacter = false;
 let tabletPageIndex = 0;
@@ -966,6 +967,7 @@ async function runAnalysis(image = getCanvasImage()) {
       analyzeButton.querySelector('.analyze-text').textContent = message.length > 20 ? `${message.slice(0, 18)}…` : message;
     });
     setResult(data);
+    askAiImage = image;
     // 분석한 손글씨(필기 또는 사진)를 작게 저장해 보고서에서 다시 볼 수 있게 합니다.
     const analysis = lastAnalysis;
     makeThumbnail(image).then((thumbnail) => {
@@ -1151,7 +1153,7 @@ function getTabletLayout() {
   const rowsPerPage = Math.max(1, Math.floor((height - 24 + rowGap) / pairHeight));
   const startX = Math.max(12, (width - columns * cellSize) / 2);
   const startY = Math.max(14, (height - rowsPerPage * pairHeight) / 2);
-  return { width, height, cellSize, columns, rowGap, pairHeight, rowsPerPage, startX, startY };
+  return { width, height, cellSize, columns, rowGap, pairHeight, rowsPerPage, startX, startY, rectWidth: rect.width, rectHeight: rect.height };
 }
 
 // 2026-12-13 수정: 같은 문장을 되풀이하지 않습니다. 고른 글을 원고지처럼 낱말 단위로 줄을 채우고,
@@ -1296,6 +1298,16 @@ function tabletWritingMeasure() {
     }
   });
   return { distance, sampleCount };
+}
+
+// 판 크기가 조금(높이 12% 미만) 바뀔 때는 칸을 다시 나누지 않고 그대로 늘여 보여 줍니다.
+// 다시 나누면 줄 수가 4↔3으로 바뀌어 화면이 흔들리고, 이미 쓴 글씨가 다른 칸에 겹쳐 보입니다.
+// 획은 판 크기에 대한 비율로 저장되므로 늘여 보여도 칸과 글씨가 어긋나지 않습니다. 화면을 돌리는 등 크게 바뀌면 다시 나눕니다.
+function onTabletBoardResize() {
+  const rect = tabletCanvas.getBoundingClientRect();
+  const layout = tabletLayout;
+  if (layout?.rectHeight && Math.abs(rect.width - layout.rectWidth) < 2 && Math.abs(rect.height - layout.rectHeight) < layout.rectHeight * 0.12) return;
+  renderTabletPractice();
 }
 
 function renderTabletPractice() {
@@ -1692,6 +1704,7 @@ function showTabletResultInCoach(record, ocrResult) {
     ? `태블릿 사각 칸 관찰 · ${record.tabletShape.summary} (참고용 관찰이며 공인 점수가 아니에요.)`
     : '사각 칸 안에 쓴 글자가 없어 모양을 살펴보지 못했어요.';
   document.querySelector('.api-status').innerHTML = '<span></span> 태블릿 연습 결과';
+  askAiImage = record.writingImage || '';
 }
 
 // 결과 화면으로 갈 때는 쓰던 칸 연습을 그대로 남겨 두고, 다시 '칸 연습'을 누르면 이어서 씁니다.
@@ -1719,7 +1732,7 @@ function openTabletPractice() {
     requestAnimationFrame(() => {
       renderTabletPractice();
       tabletResizeObserver?.disconnect();
-      tabletResizeObserver = new ResizeObserver(() => renderTabletPractice());
+      tabletResizeObserver = new ResizeObserver(onTabletBoardResize);
       tabletResizeObserver.observe(tabletCanvas);
     });
     return;
@@ -1738,7 +1751,7 @@ function openTabletPractice() {
   requestAnimationFrame(() => {
     renderTabletPractice();
     tabletResizeObserver?.disconnect();
-    tabletResizeObserver = new ResizeObserver(() => renderTabletPractice());
+    tabletResizeObserver = new ResizeObserver(onTabletBoardResize);
     tabletResizeObserver.observe(tabletCanvas);
   });
 }
@@ -2577,6 +2590,181 @@ function openSettings() {
   settingsDialog.showModal();
 }
 document.querySelector('#openSettings').addEventListener('click', openSettings);
+
+// ---------- AI에게 물어보기(선택 기능, 2026-12-13) ----------
+// 검사 결과로 질문을 만들어 복사하고, 사용자가 자기 구독 계정으로 로그인한 ChatGPT·Claude·Gemini를 새 창으로 엽니다.
+// 이 앱은 계정·비밀번호·쿠키를 받지 않고, 질문을 어디에도 보내지 않습니다(복사·붙여 넣기는 사용자가 직접).
+// 주소에 질문을 실어 보내는 방식(chatgpt.com/?q=)은 공식 기능이 아니고 바로 보내져 사진을 붙일 틈이 없어 쓰지 않습니다.
+const ASK_AI_SITES = { chatgpt: 'https://chatgpt.com/', claude: 'https://claude.ai/new', gemini: 'https://gemini.google.com/app' };
+const askAiDialog = document.querySelector('#askAiDialog');
+const askAiToggle = document.querySelector('#askAiToggle');
+askAiToggle.checked = localStorage.getItem('ttoBakAskAi') === 'on';
+const syncAskAiBox = () => document.querySelector('#askAiBox').classList.toggle('hidden', !askAiToggle.checked);
+syncAskAiBox();
+askAiToggle.addEventListener('change', () => {
+  localStorage.setItem('ttoBakAskAi', askAiToggle.checked ? 'on' : 'off');
+  syncAskAiBox();
+  showToast(askAiToggle.checked ? '검사 결과에 ‘AI에게 더 물어보기’가 보여요.' : '‘AI에게 더 물어보기’를 숨겼어요.');
+});
+
+function buildAskAiQuestion() {
+  const a = lastAnalysis;
+  if (!a) return '';
+  const tablet = a.mode === '태블릿 연습';
+  const target = String((tablet ? a.targetText : a.target) || '').replace(/\s+/g, ' ').trim();
+  const read = String((tablet ? a.tabletOcrText || a.text : a.text) || '').replace(/\s+/g, ' ').trim();
+  const lines = [
+    '초등학생의 한글 손글씨 연습을 돕고 있어요. 아래 검사 결과를 보고 학생에게 줄 피드백을 써 주세요.',
+    '',
+    `- 따라 쓴 문장: ${target || '(정하지 않음)'}`,
+    `- 글씨 읽기(OCR) 결과: ${read || '(읽지 못함)'}`
+  ];
+  if (Number.isFinite(a.confidence)) lines.push(`- 읽힘 정도: ${a.confidence}% (OCR 참고값이며 공인 점수가 아님)`);
+  if (a.weakCharacters?.length) lines.push(`- 다시 써 볼 글자 후보: ${a.weakCharacters.join(', ')}`);
+  if (a.spelling) lines.push(`- 맞춤법·띄어쓰기 규칙 점검: ${String(a.spelling).replace(/^\s*규칙 점검\s*[:·]\s*/, '').replace(/\s+/g, ' ').trim()}`);
+  if (tablet) {
+    if (a.tabletBoundaryPercent != null) lines.push(`- 칸 안쪽에 쓴 획: ${a.tabletBoundaryPercent}%`);
+    if (a.tabletShape?.summary) lines.push(`- 칸 속 글자 모양 관찰: ${a.tabletShape.summary}`);
+  }
+  lines.push(
+    '',
+    '부탁해요.',
+    '1. 잘한 점 한 가지',
+    '2. 고치면 좋을 점 두 가지 (어느 글자를 어떻게 쓰면 좋은지)',
+    '3. 집에서 해 볼 짧은 연습 방법 한 가지',
+    '초등학생이 이해할 쉬운 말로, 다정하게 6줄 안으로 써 주세요.',
+    '글씨 사진을 함께 붙여 넣었다면 사진 속 획의 모양·크기·간격도 보고 판단해 주세요. OCR 결과는 틀릴 수 있어요.'
+  );
+  return lines.join('\n');
+}
+
+// 예전 복사 방식(execCommand). 바로(동기로) 끝나서 새 창을 열기 전에 쓸 수 있습니다.
+// 모달 대화상자가 열려 있으면 바깥 요소는 선택이 안 되므로 holder(대화상자) 안에 잠깐 넣습니다.
+function legacyCopyText(text, holder = document.body) {
+  const field = document.createElement('textarea');
+  field.value = text;
+  field.setAttribute('readonly', '');
+  field.style.cssText = 'position:fixed;top:0;left:0;opacity:0;font-size:16px';
+  holder.append(field);
+  field.select();
+  field.setSelectionRange(0, text.length); // iPhone Safari
+  let copied = false;
+  try { copied = document.execCommand('copy'); } catch { copied = false; }
+  field.remove();
+  return copied;
+}
+
+// 클립보드 API가 없거나 막힌 곳(http 주소, 일부 앱 안 브라우저)에서는 예전 방식으로 복사합니다.
+async function copyTextToClipboard(text, holder = document.body) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return legacyCopyText(text, holder);
+  }
+}
+
+async function imageToPngBlob(dataURL) {
+  const image = await imageFromDataURL(dataURL);
+  const scale = Math.min(1, 1600 / Math.max(image.naturalWidth, image.naturalHeight));
+  const output = document.createElement('canvas');
+  output.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  output.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  const ctx = output.getContext('2d');
+  ctx.fillStyle = '#fffefa';
+  ctx.fillRect(0, 0, output.width, output.height);
+  ctx.drawImage(image, 0, 0, output.width, output.height);
+  return new Promise((resolve, reject) => output.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('png'))), 'image/png'));
+}
+
+document.querySelector('#askAiOpen').addEventListener('click', () => {
+  const question = buildAskAiQuestion();
+  if (!question) return showToast('먼저 글씨를 검사해 주세요.');
+  document.querySelector('#askAiText').value = question;
+  document.querySelector('#askAiCopyImage').disabled = !askAiImage;
+  askAiDialog.showModal();
+});
+document.querySelector('#askAiClose').addEventListener('click', () => askAiDialog.close());
+document.querySelector('#askAiCopy').addEventListener('click', async () => {
+  const copied = await copyTextToClipboard(document.querySelector('#askAiText').value, askAiDialog);
+  showToast(copied ? '질문을 복사했어요. AI 창에 붙여 넣으세요.' : '복사하지 못했어요. 질문 글을 길게 눌러 직접 복사해 주세요.');
+});
+document.querySelector('#askAiCopyImage').addEventListener('click', async () => {
+  if (!askAiImage) return;
+  const blob = imageToPngBlob(askAiImage);
+  try {
+    // ClipboardItem은 누른 그 순간에 만들어야 Safari가 막지 않습니다(그림은 Promise로 넘김).
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+    showToast('글씨 사진을 복사했어요. AI 창에 붙여 넣으세요.');
+  } catch {
+    // 그림 복사를 못 하는 브라우저: 파일로 저장해 AI 창에서 올리게 합니다.
+    try {
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(await blob);
+      link.download = `또박또박-글씨-${new Date().toISOString().slice(0, 10)}.png`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 4000);
+      showToast('이 브라우저는 사진 복사가 안 돼서 파일로 저장했어요. AI 창에서 사진 올리기로 넣어 주세요.');
+    } catch {
+      showToast('사진을 복사하지 못했어요.');
+    }
+  }
+});
+document.querySelectorAll('[data-ask-ai]').forEach((button) => button.addEventListener('click', () => {
+  const site = ASK_AI_SITES[button.dataset.askAi];
+  if (!site) return;
+  // 새 창이 열리면 이 화면이 초점을 잃어 비동기 복사가 실패할 수 있고, iPhone은 기다린 뒤 여는 창을 막습니다.
+  // 그래서 바로 끝나는 예전 방식으로 먼저 복사하고, 그다음 곧바로 창을 엽니다.
+  const text = document.querySelector('#askAiText').value;
+  const copying = legacyCopyText(text, askAiDialog) ? Promise.resolve(true) : navigator.clipboard.writeText(text).then(() => true, () => false);
+  window.open(site, '_blank', 'noopener');
+  const name = button.textContent.replace(' 열기', '');
+  copying.then((copied) => showToast(copied ? `질문을 복사했어요. ${name}에 로그인한 뒤 붙여 넣으세요.` : `${name}을(를) 열었어요. 질문은 ‘질문 복사’로 복사해 붙여 넣어 주세요.`));
+}));
+
+// ---------- 학생 폰으로 열기: 이 앱 주소를 QR 코드로 보여 줍니다 (2026-12-13) ----------
+// 이 컴퓨터에서만 열리는 주소(localhost 등)는 학생 폰에서 열 수 없어, 그때는 배포 주소로 QR을 만듭니다.
+const PUBLIC_APP_URL = 'https://ttobak-ttobak.janhan97.workers.dev/';
+const qrDialog = document.querySelector('#qrDialog');
+function isLocalOnlyAddress() {
+  const host = location.hostname;
+  return location.protocol === 'file:' || host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '[::1]' || host.startsWith('127.') || host === '0.0.0.0';
+}
+function studentUrl() {
+  const base = isLocalOnlyAddress() ? PUBLIC_APP_URL : `${location.origin}/`;
+  return base + document.querySelector('#qrTarget').value;
+}
+function renderQr() {
+  const url = studentUrl();
+  try {
+    document.querySelector('#qrImage').innerHTML = QrCode.svg(url, { label: `${url} 로 가는 QR 코드` });
+  } catch (error) {
+    document.querySelector('#qrImage').textContent = error.message;
+  }
+  document.querySelector('#qrUrl').textContent = url.replace(/^https:\/\//, '');
+  document.querySelector('#qrNote').textContent = isLocalOnlyAddress()
+    ? '지금 주소(이 컴퓨터 전용)는 학생 폰에서 열리지 않아 배포 주소로 QR을 만들었어요. 휴대폰 카메라로 비추면 바로 열려요.'
+    : '휴대폰 카메라로 QR을 비추면 바로 열려요. 설치나 로그인은 필요 없어요.';
+}
+function setQrBig(big) {
+  qrDialog.classList.toggle('qr-big', big);
+  document.querySelector('#qrBig').textContent = big ? '작게 보기' : '크게 보기';
+}
+document.querySelector('#openQr').addEventListener('click', () => {
+  setQrBig(false);
+  renderQr();
+  qrDialog.showModal();
+});
+document.querySelector('#qrTarget').addEventListener('change', renderQr);
+document.querySelector('#qrDialogClose').addEventListener('click', () => qrDialog.close());
+document.querySelector('#qrBig').addEventListener('click', () => setQrBig(!qrDialog.classList.contains('qr-big')));
+document.querySelector('#qrCopy').addEventListener('click', async () => {
+  const url = studentUrl();
+  const copied = await copyTextToClipboard(url, qrDialog);
+  showToast(copied ? '주소를 복사했어요. 메신저나 칠판에 붙여 넣으세요.' : `복사하지 못했어요. 주소: ${url}`);
+});
 document.querySelector('#penModeBadge').addEventListener('click', openSettings);
 document.querySelector('#penModeSelect').addEventListener('change', (event) => {
   penSettings.mode = event.target.value;
