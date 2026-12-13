@@ -1467,17 +1467,19 @@ function buildWorksheetHTML({ forPrint = false } = {}) {
       cells: hangulVowels.map((_, vowelIndex) => syllable(initialIndex, vowelIndex)).join('　')
     }));
     const finalCells = Array.from({ length: 28 }, (_, finalIndex) => syllable(0, 0, finalIndex)).join('　');
-    const pageGroups = [initialGroups.slice(0, 7), initialGroups.slice(7, 14), initialGroups.slice(14)];
+    const pageGroups = [initialGroups.slice(0, 5), initialGroups.slice(5, 10), initialGroups.slice(10, 15), initialGroups.slice(15)];
+    const totalDiagnosticPages = 5;
+    const practiceCells = (count = 10) => `<div class="diagnostic-writing-grid">${Array.from({ length: count }, () => '<span class="diagnostic-writing-cell"><i></i><i></i><i></i><i></i></span>').join('')}</div>`;
     const pageHTML = (groups, pageNumber, includeFinals = false) => {
       const className = forPrint ? 'print-page diagnostic-print-page' : 'diagnostic-preview-page';
-      return `<div class="${className}"><h3>바른 글씨 기본 진단 연습지 <small>${pageNumber} / 4</small></h3><div class="worksheet-meta"><span>이름: __________________</span><span>날짜: ______년 ___월 ___일</span></div><p class="worksheet-instruction">자음·모음의 조합을 천천히 써보고, 칸 안에서 크기와 모양을 맞춰봐요.</p>${groups.map((group) => `<div class="diagnostic-unit"><div class="diagnostic-syllables"><span>${group.label}</span>${group.cells}</div><div class="diagnostic-answer-line"></div></div>`).join('')}${includeFinals ? `<p class="diagnostic-final-title">받침 글자 모양 확인</p><div class="diagnostic-syllables diagnostic-finals">${finalCells}</div><div class="diagnostic-answer-line"></div><p class="diagnostic-sentence">바른 글씨는 읽는 사람을 기분 좋게 합니다.</p><div class="diagnostic-answer-line"></div>` : ''}<p class="worksheet-preview-foot">한글 기본 초성 19자 × 중성 21자 · 받침 27가지 모양</p></div>`;
+      return `<div class="${className}"><h3>바른 글씨 기본 진단 연습지 <small>${pageNumber} / ${totalDiagnosticPages}</small></h3><div class="worksheet-meta"><span>이름: __________________</span><span>날짜: ______년 ___월 ___일</span></div><p class="worksheet-instruction">연한 글자 조합을 살펴보고, 아래 큰 칸에 골라서 직접 써보세요.</p>${groups.map((group) => `<div class="diagnostic-unit"><div class="diagnostic-syllables"><span>${group.label}</span>${group.cells}</div><span class="diagnostic-practice-label">직접 써보기</span>${practiceCells(10)}</div>`).join('')}${includeFinals ? `<p class="diagnostic-final-title">받침이 있는 글자도 크게 써봐요</p><div class="diagnostic-syllables diagnostic-finals">${finalCells}</div><span class="diagnostic-practice-label">받침 글자 연습</span>${practiceCells(15)}<p class="diagnostic-sentence">바른 글씨는 읽는 사람을 기분 좋게 합니다.</p>${practiceCells(10)}` : ''}<p class="worksheet-preview-foot">한글 기본 초성 19자 × 중성 21자 · 받침 27가지 모양</p></div>`;
     };
     const pages = [
       ...pageGroups.map((groups, index) => pageHTML(groups, index + 1)),
-      pageHTML([], 4, true)
+      pageHTML([], 5, true)
     ];
     if (forPrint) return pages.join('');
-    return `<div class="diagnostic-preview-note">전체 진단지는 4장으로 구성돼요. 인쇄 미리보기에서 모든 장을 확인할 수 있어요.</div>${pages[0]}`;
+    return `<div class="diagnostic-preview-note">기본 자모와 큰 직접 쓰기 칸이 있는 총 5장 진단지예요. 인쇄 미리보기에서 모든 장을 확인할 수 있어요.</div>${pages[0]}`;
   }
   if (type === 'weak') {
     const characters = [...new Set(weakLetters.value.match(/[가-힣]/g) || [])];
@@ -1511,7 +1513,7 @@ function buildWorksheetHTML({ forPrint = false } = {}) {
     return `<div class="practice-square-row">${cells}</div>`;
   };
   if (type === 'trace') {
-    const rowsPerPage = 10;
+    const rowsPerPage = 8;
     const chunks = traceChunks.length ? traceChunks : ['따라 쓸 문장을 입력해 주세요.'];
     const pageCount = Math.max(1, Math.ceil(chunks.length / rowsPerPage));
     const pages = Array.from({ length: pageCount }, (_, pageIndex) => {

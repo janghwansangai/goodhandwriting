@@ -53,6 +53,45 @@ button:focus-visible,a:focus-visible,label:focus-visible,select:focus-visible,te
   #printStage .square-print-page .square-worksheet-grid .practice-char-cell{width:var(--square-cell-mm,17mm)!important;height:var(--square-cell-mm,17mm)!important;flex:0 0 var(--square-cell-mm,17mm)!important}
   #printStage .square-print-page .square-worksheet-grid .practice-square-row{height:var(--square-cell-mm,17mm)!important;min-height:var(--square-cell-mm,17mm)!important;gap:0!important}
 }
+
+/* 진단 용지: 각 초성별로 큰 직접 쓰기 칸을 충분히 제공합니다. */
+.diagnostic-unit{margin:9px 0 12px;padding-bottom:7px;border-bottom:1px solid #edf1eb}
+.diagnostic-preview-page .diagnostic-syllables{justify-content:flex-start;gap:3px;overflow:hidden;font-size:8px;color:#c4d1c3}
+.diagnostic-preview-page .diagnostic-syllables>span:first-child{flex:none;width:18px;font-size:10px}
+.diagnostic-practice-label{display:block;margin:4px 0 3px;color:#89978b;font-size:8px}
+.diagnostic-writing-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));grid-auto-rows:34px;gap:3px;max-width:100%}
+.diagnostic-writing-cell{position:relative;display:block;min-width:0;border:1.2px solid #91aa93;border-radius:2px}
+.diagnostic-writing-cell i{position:absolute;display:block;background:#e8eee7}
+.diagnostic-writing-cell i:nth-child(1),.diagnostic-writing-cell i:nth-child(2){top:0;bottom:0;width:1px;left:50%}
+.diagnostic-writing-cell i:nth-child(3),.diagnostic-writing-cell i:nth-child(4){left:0;right:0;height:1px;top:50%}
+.diagnostic-finals{justify-content:flex-start;flex-wrap:wrap;white-space:normal}
+.diagnostic-sentence{margin:9px 0 4px;font-size:11px}
+.diagnostic-preview-page{min-height:660px}
+@media print{
+  #printStage .diagnostic-print-page{box-sizing:border-box;width:210mm;height:297mm;min-height:297mm;max-height:297mm;padding:9mm 12mm;overflow:hidden;break-after:page;page-break-after:always}
+  #printStage .diagnostic-print-page h3{margin:0 0 1.5mm;text-align:center;font-size:14pt}
+  #printStage .diagnostic-print-page h3 small{font-size:8pt}
+  #printStage .diagnostic-print-page .worksheet-meta{padding:1.5mm 0;font-size:8pt}
+  #printStage .diagnostic-print-page .worksheet-instruction{margin:2mm 0;font-size:8pt}
+  #printStage .diagnostic-unit{margin:1mm 0 1.5mm;padding-bottom:1mm;break-inside:avoid}
+  #printStage .diagnostic-print-page .diagnostic-syllables{gap:1mm;padding:1mm 0;font-size:8pt;line-height:5mm;white-space:nowrap}
+  #printStage .diagnostic-print-page .diagnostic-syllables>span:first-child{width:8mm;font-size:9pt}
+  #printStage .diagnostic-practice-label{margin:.6mm 0;font-size:7pt;line-height:3mm}
+  #printStage .diagnostic-writing-grid{grid-template-columns:repeat(5,minmax(0,1fr));grid-auto-rows:17mm;gap:1mm}
+  #printStage .diagnostic-writing-cell{border:.35mm solid #91aa93}
+  #printStage .diagnostic-writing-cell i:nth-child(1),#printStage .diagnostic-writing-cell i:nth-child(2){width:.2mm;background:#e8eee7}
+  #printStage .diagnostic-writing-cell i:nth-child(3),#printStage .diagnostic-writing-cell i:nth-child(4){height:.2mm;background:#e8eee7}
+  #printStage .diagnostic-final-title{margin:2mm 0 1mm;font-size:10pt}
+  #printStage .diagnostic-finals{white-space:normal;line-height:5mm}
+  #printStage .diagnostic-sentence{margin:2mm 0 1mm;font-size:10pt}
+  #printStage .diagnostic-print-page .worksheet-preview-foot{margin-top:1.5mm;font-size:7pt}
+  #printStage .trace-print-page{box-sizing:border-box;width:210mm;height:297mm;min-height:297mm;max-height:297mm;padding:8mm 11mm;overflow:hidden;break-after:page;page-break-after:always}
+  #printStage .trace-print-page .trace-practice-content{max-height:218mm;overflow:hidden}
+  #printStage .trace-print-page .trace-entry{height:auto;break-inside:avoid;page-break-inside:avoid;margin:0}
+  #printStage .trace-print-page .practice-square-row{height:11mm;min-height:11mm;max-height:11mm}
+  #printStage .trace-print-page .practice-char-cell{height:11mm;width:11mm;flex:0 0 11mm}
+  #printStage .trace-print-page .worksheet-preview-foot{margin-top:1mm}
+}
 .tablet-check-panel{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;grid-template-rows:auto auto;min-width:0}.tablet-check-item{min-width:0}.tablet-check-note{grid-column:1/-1;min-width:0;white-space:normal;overflow-wrap:anywhere}
 .tablet-practice-dialog{position:fixed;inset:0;width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:#f3f5f0;color:#29332b;display:none;grid-template-rows:auto auto minmax(170px,1fr) auto auto;overflow:hidden}.tablet-practice-dialog[open]{display:grid}.tablet-practice-dialog::backdrop{background:#f3f5f0}.tablet-practice-header{display:flex;align-items:center;gap:22px;padding:12px 22px;border-bottom:1px solid #e3e9e1;background:#fff}.tablet-practice-header .brand-mark{width:31px;height:31px}.tablet-practice-header .brand-name{font-size:16px}.tablet-practice-title{display:flex;align-items:baseline;gap:10px;font-size:12px;font-weight:700}.tablet-practice-title small{color:#909a91;font-size:9px;font-weight:500}.tablet-practice-header .dialog-close{margin-left:auto}.tablet-practice-controls{display:flex;align-items:center;gap:10px;padding:9px 22px}.tablet-practice-controls>label{flex:none;color:#79867b;font-size:9px;font-weight:700}.tablet-practice-controls textarea{flex:1;min-width:0;max-width:850px;padding:8px 10px;border:1px solid #e1e8df;border-radius:8px;background:#fffefa;color:#405244;font-size:11px;line-height:1.5;resize:vertical}.tablet-page-controls{display:flex;align-items:center;gap:8px;margin-left:auto}.tablet-page-controls button{width:34px;height:34px;border:1px solid #e1e8df;border-radius:8px;background:#fff;color:#55775c;font-size:16px;cursor:pointer}.tablet-page-controls button:disabled{opacity:.4;cursor:default}.tablet-page-controls span{min-width:42px;text-align:center;color:#788579;font-size:9px}.tablet-board-wrap{min-height:0;padding:0 22px 12px;display:flex;align-items:stretch;justify-content:center}.tablet-board-wrap canvas{display:block;width:min(100%,1100px);height:100%;min-height:180px;touch-action:none;border:1px solid #dfe7dd;border-radius:8px;background:#fffefa;box-shadow:0 4px 18px #253a2409;cursor:crosshair}.tablet-check-panel{display:flex;align-items:center;gap:10px;padding:9px 22px;border-top:1px solid #e5eae2;background:#fff}.tablet-check-item{display:flex;align-items:center;gap:7px;flex:1;min-width:0}.tablet-check-symbol{width:27px;height:27px;flex:none;display:grid;place-items:center;border-radius:8px;background:#edf4eb;color:#568060;font-size:13px;font-weight:700}.tablet-check-item b{display:block;font-size:9px;color:#58675a}.tablet-check-item p{margin:3px 0 0;color:#889389;font-size:8px;line-height:1.4}.tablet-confidence{flex:none;padding:7px 9px;border-radius:7px;background:#f4f7f2;color:#66806a;font-size:9px;font-weight:700}.tablet-practice-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 22px calc(10px + env(safe-area-inset-bottom));border-top:1px solid #e5eae2;background:#fff}.tablet-action-group{display:flex;align-items:center;gap:7px}.tablet-practice-actions button{min-height:38px;padding:0 12px;border:1px solid #e0e8de;border-radius:8px;background:#fff;color:#617163;font-size:9px;font-weight:600;cursor:pointer}.tablet-practice-actions .tablet-inspect-button{border-color:#398767;background:#398767;color:#fff}.tablet-practice-actions button:disabled{opacity:.5;cursor:wait}
 @media(max-width:700px){.canvas-label-actions{gap:5px}.canvas-hint{display:none}.canvas-mode-button{min-height:31px;padding:0 7px;font-size:8px}.tablet-practice-header{padding:9px 12px;gap:12px}.tablet-practice-controls{padding:8px 12px;gap:6px;flex-wrap:wrap}.tablet-practice-controls>label{display:none}.tablet-practice-controls textarea{flex-basis:calc(100% - 112px);font-size:10px}.tablet-page-controls{gap:4px}.tablet-page-controls button{width:30px;height:30px}.tablet-board-wrap{padding:0 8px 8px}.tablet-check-panel{align-items:stretch;gap:4px;padding:7px 8px}.tablet-check-item{gap:5px}.tablet-check-symbol{width:22px;height:22px;font-size:10px}.tablet-check-item b{font-size:8px}.tablet-check-item p{font-size:7px}.tablet-confidence{align-self:center;padding:6px;font-size:8px}.tablet-practice-actions{gap:6px;padding:8px 8px calc(8px + env(safe-area-inset-bottom))}.tablet-action-group{gap:4px}.tablet-practice-actions button{min-height:36px;padding:0 8px;font-size:8px}}
