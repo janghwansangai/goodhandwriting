@@ -1357,6 +1357,20 @@ function populateTabletContents() {
   extra.label = '새 연습 글 10가지';
   Object.entries(tabletExtraContents).forEach(([id, item]) => extra.append(new Option(item.label, id)));
   tabletContentSelect.append(existing, extra, new Option('직접 입력하기', 'custom'));
+  const quickPicks = document.querySelector('#tabletExtraPickList');
+  quickPicks.replaceChildren();
+  Object.entries(tabletExtraContents).forEach(([id, item]) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'tablet-extra-pick';
+    button.dataset.content = id;
+    button.textContent = item.label;
+    button.addEventListener('click', () => {
+      tabletContentSelect.value = id;
+      setTabletContent(id);
+    });
+    quickPicks.append(button);
+  });
 }
 
 populateTabletContents();
@@ -1459,10 +1473,11 @@ function buildWorksheetHTML({ forPrint = false } = {}) {
     return `${pageCount > 1 ? `<div class="diagnostic-preview-note">큰 글씨 칸으로 A4 ${pageCount}장을 만들어요. 현재 미리보기는 첫 장입니다.</div>` : ''}<div class="worksheet-preview trace-preview-page">${pages[0]}</div>`;
   }
   const squareRatio = squareSizeRatios.includes(Number(squareSizeSelect.value)) ? Number(squareSizeSelect.value) : 1;
-  const squareCellPx = Math.round(23 * squareRatio);
-  const squareCellMm = (17 * squareRatio).toFixed(2);
-  const squareColumns = Math.max(4, Math.floor(184 / (17 * squareRatio)));
-  const squareRows = Math.max(4, Math.floor(246 / (17 * squareRatio)));
+  const baseCellMm = 13;
+  const squareCellPx = Math.round(baseCellMm * (390 / 210) * squareRatio);
+  const squareCellMm = (baseCellMm * squareRatio).toFixed(2);
+  const squareColumns = Math.max(4, Math.floor(182 / (baseCellMm * squareRatio)));
+  const squareRows = Math.max(4, Math.floor(247 / (baseCellMm * squareRatio)));
   const squareStyle = `--square-cell-px:${squareCellPx}px;--square-cell-mm:${squareCellMm}mm`;
   const squareMarkup = type === 'square' ? Array.from({ length: squareRows }, () => `<div class="practice-square-row">${Array.from({ length: squareColumns }, () => '<span class="practice-char-cell"><i></i><i></i><i></i><i></i><b></b></span>').join('')}</div>`).join('') : '';
   const instruction = type === 'weak' ? '분석 결과에서 다시 연습하면 좋은 글자예요. 옅은 글씨를 따라 쓴 뒤 빈 사각 칸에 써봐요.' : type === 'trace' ? '옅은 글씨를 2×2 사각 묶음마다 따라 쓴 뒤, 아래 칸에 혼자 써봐요.' : type === 'square' ? '2×2 작은 칸 한 묶음에 글자 하나씩, 가운데에 맞춰 써봐요.' : '칸 안에 글씨를 알맞은 크기로 써봐요.';
