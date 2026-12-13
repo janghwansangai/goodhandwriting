@@ -686,13 +686,109 @@ function renderWordChips(words, container = document.querySelector('#wordList'))
   container.append(details);
 }
 
-// 읽힘 원형 점수: 값에 따라 색을 바꿉니다(초록 85↑, 주황 60↑, 빨강).
-function setConfidenceRing(percent) {
+// 원형 점수: 값에 따라 색을 바꿉니다(초록 85↑, 주황 60↑, 빨강).
+function setConfidenceRing(percent, label = '점수') {
   const ring = document.querySelector('#confidenceRing');
   if (!ring) return;
   ring.style.setProperty('--value', String(percent ?? 0));
   ring.style.setProperty('--ring', percent === null ? '#cfd8cc' : percent >= 85 ? '#2f7d5b' : percent >= 60 ? '#e9962e' : '#c94a44');
-  document.querySelector('#confidenceLabel').textContent = percent === null ? '—' : `${percent}%`;
+  document.querySelector('#confidenceLabel').textContent = percent === null ? '—' : label === '점수' ? String(percent) : `${percent}%`;
+  document.querySelector('#confidenceRingLabel').textContent = label;
+}
+
+// ---------- 문장 일치 · 점수 (2026-12-13) ----------
+// 읽힘(OCR 확신도)만 보면 다른 문장을 써도 100%가 나옵니다. 그래서 따라 쓸 문장과 읽힌 글을 글자 단위로 비교한
+// ‘문장 일치’를 따로 재고, 원 안의 점수는 문장 일치를 중심으로 읽힘을 조금 더해 냅니다. 모두 참고값입니다.
+// 문장 일치 = 1 − 글자 오류율(한글만 비교, 빠진 글자·더 쓴 글자·다른 글자 모두 셈). 비교할 문장이 없으면 null.
+function targetMatchPercent(target, recognized) {
+  if (!comparisonText(target).length) return null;
+  if (!comparisonText(recognized).length) return 0;
+  const rate = characterErrorRate(target, recognized);
+  return Number.isFinite(rate) ? Math.max(0, Math.round((1 - rate) * 100)) : null;
+}
+
+// 한 글자 따라 쓰기: 여러 번 써도 되므로, 읽힌 한글 가운데 그 글자인 비율로 봅니다.
+function practiceMatchPercent(character, recognized) {
+  const read = [...comparisonText(recognized)];
+  if (!comparisonText(character).length) return null;
+  if (!read.length) return 0;
+  return Math.round((read.filter((item) => item === character).length / read.length) * 100);
+}
+
+// 점수 = 문장 일치 × (0.6 + 0.4 × 읽힘). 다른 문장을 쓰면 아무리 잘 읽혀도 낮고, 맞게 썼으면 읽힘에 따라 60~100%.
+function writingScore(match, read) {
+  if (!Number.isFinite(match)) return Number.isFinite(read) ? read : null;
+  if (!Number.isFinite(read)) return match;
+  return Math.round(match * (0.6 + 0.4 * (read / 100)));
+}
+
+function matchForAnalysis(analysis) {
+  if (!analysis) return null;
+  if (analysis.mode === '태블릿 연습') {
+    const lines = String(analysis.targetText || '').split(/\n+/).filter((line) => line.trim());
+    const read = analysis.tabletOcrText || analysis.text;
+    const candidates = [analysis.targetText, ...lines].map((line) => targetMatchPercent(line, read)).filter(Number.isFinite);
+    return candidates.length ? Math.max(...candidates) : null;
+  }
+  if (analysis.practiceCharacter) return practiceMatchPercent(analysis.practiceCharacter, analysis.text);
+  return targetMatchPercent(analysis.target, analysis.text);
+}
+
+// 받침에 따라 조사를 고릅니다: withJosa('글자', '과/와') → '글자와'.
+function withJosa(word, pair) {
+  const [withFinal, withoutFinal] = pair.split('/');
+  const last = [...String(word).replace(/[^가-힣]/g, '')].pop();
+  const hasFinal = last ? (last.charCodeAt(0) - 0xac00) % 28 !== 0 : true;
+  return `${word}${hasFinal ? withFinal : withoutFinal}`;
+}
+
+function scoreMessage(match, read, what) {
+  if (!Number.isFinite(match)) {
+    if (!Number.isFinite(read)) return '이번 결과에서 인식률을 받을 수 없었어요. 읽힌 문장을 확인해 주세요.';
+    return read >= 85 ? '잘 읽혔어요! 혹시 다른 글자로 읽히진 않았는지 확인해 주세요.'
+      : read >= 60 ? '대부분 읽혔어요. 표시된 단어를 한 번 더 살펴봐요.'
+        : '읽기 어려운 부분이 있어요. 천천히 다시 써보면 좋아요.';
+  }
+  if (match < 50) return `${withJosa(what, '과/와')} 많이 달라요. 위를 보고 다시 써 보세요. (글씨가 다르게 읽혔을 수도 있어요.)`;
+  if (match < 85) return `${withJosa(what, '과/와')} 다른 곳이 있어요. 빨간 펜으로 표시한 곳을 확인해요.`;
+  if (match < 100) return `거의 맞게 썼어요. 빨간 펜으로 표시한 글자를 확인해요.${Number.isFinite(read) && read < 70 ? ' 잘 안 읽힌 글자도 또박또박 다시 써 봐요.' : ''}`;
+  if (Number.isFinite(read) && read < 70) return `${withJosa(what, '은/는')} 맞게 썼어요. 잘 안 읽힌 글자를 또박또박 다시 써 봐요.`;
+  return `${withJosa(what, '을/를')} 바르게 썼고 잘 읽혔어요!`;
+}
+
+function setMeter(barId, valueId, value) {
+  const bar = document.querySelector(barId);
+  bar.style.width = `${Number.isFinite(value) ? value : 0}%`;
+  bar.closest('.score-meter').classList.toggle('low', Number.isFinite(value) && value < 60);
+  bar.closest('.score-meter').classList.toggle('mid', Number.isFinite(value) && value >= 60 && value < 85);
+  document.querySelector(valueId).textContent = Number.isFinite(value) ? `${value}%` : '—';
+}
+
+// 결과 카드 맨 위(원 점수·문장 일치·읽힘·안내)를 그립니다. 고친 문장으로 다시 계산할 때도 씁니다.
+// detail(칸 연습의 칸 안쪽 비율 등)을 주지 않으면 지난번 것을 그대로 씁니다.
+let scoreDetailText = '';
+function showScore(analysis, detail = null) {
+  if (detail !== null) scoreDetailText = detail;
+  else detail = scoreDetailText;
+  const read = Number.isFinite(analysis?.confidence) ? analysis.confidence : null;
+  const match = matchForAnalysis(analysis);
+  const score = writingScore(match, read);
+  if (analysis) {
+    analysis.targetMatchPercent = match;
+    analysis.score = score;
+  }
+  const hasTarget = Number.isFinite(match);
+  setConfidenceRing(score, hasTarget ? '점수' : '읽힘');
+  document.querySelector('#matchMeter').classList.toggle('hidden', !hasTarget);
+  setMeter('#matchBar', '#matchValue', match);
+  setMeter('#confidenceBar', '#readValue', read);
+  const what = analysis?.practiceCharacter ? `‘${analysis.practiceCharacter}’ 글자` : analysis?.mode === '태블릿 연습' ? '연습할 글' : '따라 쓸 문장';
+  document.querySelector('#confidenceCopy').textContent = scoreMessage(match, read, what);
+  const note = hasTarget ? '점수는 문장 일치를 중심으로 읽힘을 더한 참고값이에요.' : '';
+  const scoreDetail = document.querySelector('#scoreDetail');
+  scoreDetail.textContent = [detail, note].filter(Boolean).join(' ');
+  scoreDetail.classList.toggle('hidden', !scoreDetail.textContent);
+  document.querySelector('#confidenceRing').title = hasTarget ? `점수 ${score ?? '—'} = 문장 일치 ${match}% × (0.6 + 0.4 × 읽힘 ${read ?? '—'}%)` : '';
 }
 
 // 인공지능 없이 규칙으로 맞춤법·띄어쓰기를 점검해 목록으로 보여 줍니다. 보고서용 요약 문장을 돌려줍니다.
@@ -725,8 +821,10 @@ function renderRuleCheck(text, target = '') {
   if (!result.items.length) {
     const fix = document.createElement('span');
     fix.className = 'rule-fix';
-    fix.textContent = '고칠 곳을 찾지 못했어요. 잘했어요!';
-    const ok = makeItem('ok', fix, '자주 틀리는 맞춤법과 띄어쓰기 규칙으로 살펴봤어요.');
+    // 따라 쓸 문장과 많이 다르게 읽혔으면 ‘잘했어요’라고 하지 않습니다(점수와 말이 어긋나 헷갈리지 않게).
+    const offTarget = (targetMatchPercent(target, input) ?? 100) < 50;
+    fix.textContent = offTarget ? '읽힌 글에서는 고칠 곳을 찾지 못했어요.' : '고칠 곳을 찾지 못했어요. 잘했어요!';
+    const ok = makeItem('ok', fix, offTarget ? '자주 틀리는 맞춤법과 띄어쓰기 규칙으로 살펴봤어요. 따라 쓸 문장과 다르게 읽혀서 점수는 낮아요.' : '자주 틀리는 맞춤법과 띄어쓰기 규칙으로 살펴봤어요.');
     ok.querySelector('.rule-kind').textContent = '점검 결과';
     list.append(ok);
   }
@@ -766,13 +864,6 @@ function setResult(data) {
   resultError.classList.add('hidden');
   resultContent.classList.remove('hidden');
   const percent = confidencePercent(data.confidence);
-  setConfidenceRing(percent);
-  document.querySelector('#confidenceBar').style.width = `${percent ?? 0}%`;
-  document.querySelector('#confidenceCopy').textContent = percent === null
-    ? '이번 결과에서 인식률을 받을 수 없었어요. 읽힌 문장을 확인해 주세요.'
-    : percent >= 85 ? '잘 읽혔어요! 혹시 다른 글자로 읽히진 않았는지 확인해 주세요.'
-      : percent >= 60 ? '대부분 읽혔어요. 표시된 단어를 한 번 더 살펴봐요.'
-        : '읽기 어려운 부분이 있어요. 천천히 다시 써보면 좋아요.';
   const text = flowText(data.text) || '글씨를 읽지 못했어요. 사진을 밝게 찍어 다시 시도해 주세요.';
   document.querySelector('#resultModeTag').classList.add('hidden');
   document.querySelector('#shapeFeedback').textContent = '읽힘과 모양은 달라요. ‘칸 연습’에서 글자 크기·가운데 맞춤·크기 고르기를 살펴볼 수 있어요.';
@@ -803,9 +894,11 @@ function setResult(data) {
     correctedText: '',
     provider: data.source || 'local-browser-ocr',
     target,
+    practiceCharacter: practicingCharacter ? target : '',
     weakCharacters: weakList,
     createdAt: new Date().toISOString()
   };
+  showScore(lastAnalysis, '');
   analysisHistory = [lastAnalysis, ...analysisHistory].slice(0, 30);
   persistHistory();
   document.querySelector('.api-status').innerHTML = '<span></span> 분석 완료';
@@ -1095,6 +1188,8 @@ document.querySelector('#editTextButton').addEventListener('click', (event) => {
     if (lastAnalysis && edited) {
       lastAnalysis.text = edited;
       if (lastAnalysis.mode === '태블릿 연습') lastAnalysis.tabletOcrText = edited;
+      // 고친 문장으로 문장 일치·점수를 다시 계산합니다(OCR이 잘못 읽은 것을 바로잡은 경우).
+      showScore(lastAnalysis);
       analysisHistory = [lastAnalysis, ...analysisHistory.filter((item) => item !== lastAnalysis && item.createdAt !== lastAnalysis.createdAt)].slice(0, 30);
       persistHistory();
     }
@@ -1686,9 +1781,7 @@ function showTabletResultInCoach(record, ocrResult) {
   resultError.classList.add('hidden');
   resultContent.classList.remove('hidden');
   document.querySelector('#resultModeTag').classList.remove('hidden');
-  setConfidenceRing(record.confidence ?? null);
-  document.querySelector('#confidenceBar').style.width = `${record.confidence ?? 0}%`;
-  document.querySelector('#confidenceCopy').textContent = `칸 연습 · 칸 안쪽 획 ${record.tabletBoundaryPercent ?? '—'}% · 목표 칸 채움 ${record.tabletExpectedCellsFilled ? `${record.tabletExpectedCellsFilled}%` : '—'} · 목표 글자 일치 ${record.targetMatchPercent ?? '—'}%. 모두 참고용 지표예요.`;
+  showScore(record, `칸 연습 · 칸 안쪽 획 ${record.tabletBoundaryPercent ?? '—'}% · 목표 칸 채움 ${record.tabletExpectedCellsFilled ? `${record.tabletExpectedCellsFilled}%` : '—'}.`);
   showRedPen(text, record.targetText);
   document.querySelector('#recognizedEditor').value = flowText(text);
   document.querySelector('#proofreadComparison').classList.add('hidden');
@@ -2325,7 +2418,7 @@ function buildReportHTML() {
   const tabletMarkup = tabletEntries.length
     ? tabletEntries.map((item) => `<article class="report-tablet-entry"><div class="report-tablet-entry-head"><b>${new Date(item.createdAt).toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' })} · 태블릿 ${item.tabletPage || 1}쪽</b><span>OCR ${item.confidence ?? '—'}${item.confidence == null ? '' : '%'}</span></div><p><b>따라 쓴 글</b> ${escapeHTML(item.targetText || '연습 글 정보 없음')}</p><p><b>읽힌 글</b> ${escapeHTML(item.tabletOcrText || item.text || '글자를 읽지 못했어요.')}</p><div class="report-tablet-metrics"><span>칸 안쪽 획 ${item.tabletBoundaryPercent ?? '—'}%</span><span>목표 칸 채움 ${item.tabletExpectedCellsFilled ? `${item.tabletExpectedCellsFilled}%` : '—'}</span><span>목표 글 일치 ${item.targetMatchPercent ?? '—'}%</span>${item.tabletShape ? `<span>가운데 맞춤 ${item.tabletShape.centered}/${item.tabletShape.total}</span><span>알맞은 크기 ${item.tabletShape.sized}/${item.tabletShape.total}</span>` : ''}</div>${item.tabletShape?.summary ? `<p><b>글자 모양</b> ${escapeHTML(item.tabletShape.summary)}</p>` : ''}${safeReportImage(item.writingImage, '태블릿 연습 필기 이미지')}</article>`).join('')
     : '<p>태블릿 연습을 마치고 OCR 검사를 하면 쓴 글씨와 검사 결과가 여기에 기록됩니다.</p>';
-  return `<div class="${document.querySelector('#printStage').innerHTML ? 'print-report' : ''}"><div class="report-cover"><span class="report-overline">TTOBAK TTOBAK · WRITING REPORT</span><h3>나의 글씨 연습 결과</h3><p>작성일 ${timestamp} · 연습 기록 ${analysisHistory.length}회</p></div><div class="report-stats"><div class="report-stat"><span>최근 읽힘 인식률</span><b>${entry?.confidence ?? '—'}${entry?.confidence == null ? '' : '%'}</b></div><div class="report-stat"><span>누적 분석 횟수</span><b>${analysisHistory.length}회</b></div><div class="report-stat"><span>연습이 필요한 글자</span><b>${weak.length}개</b></div></div><section class="report-section"><h4>최근 글씨 읽기 결과${entry?.mode === '태블릿 연습' ? ' · 태블릿' : ''}</h4><p>${escapeHTML(entry?.text || '아직 분석한 글씨가 없어요. 글씨를 분석하면 결과가 여기에 기록됩니다.')}</p>${entry?.mode === '태블릿 연습' ? '' : safeReportImage(entry?.writingImage, '분석한 손글씨 이미지')}</section><section class="report-section"><h4>맞춤법·문장 피드백</h4><p>${escapeHTML(entry?.spelling || '아직 맞춤법 피드백이 없습니다.')}</p></section><section class="report-section"><h4>태블릿 연습 결과 및 필기 이미지</h4>${tabletMarkup}</section><section class="report-section"><h4>다시 연습해 볼 글자</h4><p>${weak.length ? weak.map(escapeHTML).join('　') : '분석 결과가 쌓이면 연습할 글자를 모아 보여드려요.'}</p></section><section class="report-section"><h4>연습 기록</h4><ul>${analysisHistory.slice(0, 8).map((item) => `<li>${new Date(item.createdAt).toLocaleDateString('ko-KR')} · ${item.mode === '태블릿 연습' ? '태블릿 연습' : 'OCR 분석'} · ${escapeHTML(item.text || '인식된 글자 없음')} · 인식률 ${item.confidence ?? '측정 불가'}${item.confidence == null ? '' : '%'}</li>`).join('') || '<li>아직 기록이 없습니다.</li>'}</ul></section>${typeof window.challengeReportHTML === 'function' ? window.challengeReportHTML() : ''}<p class="report-note">인식률은 OCR이 글씨를 읽은 정도이며, 글씨 모양이나 맞춤법 전체를 평가하는 공인 점수가 아닙니다. 태블릿 칸 안쪽 비율과 목표 글자 일치율, 바른 글씨 도전 점수도 연습을 돕는 참고값입니다.</p></div>`;
+  return `<div class="${document.querySelector('#printStage').innerHTML ? 'print-report' : ''}"><div class="report-cover"><span class="report-overline">TTOBAK TTOBAK · WRITING REPORT</span><h3>나의 글씨 연습 결과</h3><p>작성일 ${timestamp} · 연습 기록 ${analysisHistory.length}회</p></div><div class="report-stats"><div class="report-stat">${Number.isFinite(entry?.score) && Number.isFinite(entry?.targetMatchPercent) ? `<span>최근 점수</span><b>${entry.score}점</b><small class="report-stat-sub">문장 일치 ${entry.targetMatchPercent}% · 읽힘 ${entry.confidence ?? '—'}${entry.confidence == null ? '' : '%'}</small>` : `<span>최근 읽힘 인식률</span><b>${entry?.confidence ?? '—'}${entry?.confidence == null ? '' : '%'}</b>`}</div><div class="report-stat"><span>누적 분석 횟수</span><b>${analysisHistory.length}회</b></div><div class="report-stat"><span>연습이 필요한 글자</span><b>${weak.length}개</b></div></div><section class="report-section"><h4>최근 글씨 읽기 결과${entry?.mode === '태블릿 연습' ? ' · 태블릿' : ''}</h4><p>${escapeHTML(entry?.text || '아직 분석한 글씨가 없어요. 글씨를 분석하면 결과가 여기에 기록됩니다.')}</p>${entry?.mode === '태블릿 연습' ? '' : safeReportImage(entry?.writingImage, '분석한 손글씨 이미지')}</section><section class="report-section"><h4>맞춤법·문장 피드백</h4><p>${escapeHTML(entry?.spelling || '아직 맞춤법 피드백이 없습니다.')}</p></section><section class="report-section"><h4>태블릿 연습 결과 및 필기 이미지</h4>${tabletMarkup}</section><section class="report-section"><h4>다시 연습해 볼 글자</h4><p>${weak.length ? weak.map(escapeHTML).join('　') : '분석 결과가 쌓이면 연습할 글자를 모아 보여드려요.'}</p></section><section class="report-section"><h4>연습 기록</h4><ul>${analysisHistory.slice(0, 8).map((item) => `<li>${new Date(item.createdAt).toLocaleDateString('ko-KR')} · ${item.mode === '태블릿 연습' ? '태블릿 연습' : 'OCR 분석'} · ${escapeHTML(item.text || '인식된 글자 없음')} · ${Number.isFinite(item.score) && Number.isFinite(item.targetMatchPercent) ? `점수 ${item.score}점 (문장 일치 ${item.targetMatchPercent}% · 읽힘 ${item.confidence ?? '—'}${item.confidence == null ? '' : '%'})` : `인식률 ${item.confidence ?? '측정 불가'}${item.confidence == null ? '' : '%'}`}</li>`).join('') || '<li>아직 기록이 없습니다.</li>'}</ul></section>${typeof window.challengeReportHTML === 'function' ? window.challengeReportHTML() : ''}<p class="report-note">점수는 따라 쓸 문장과 같은 정도(문장 일치)를 중심으로 읽힘을 더한 참고값입니다. 인식률(읽힘)은 OCR이 글씨를 읽은 정도이며, 글씨 모양이나 맞춤법 전체를 평가하는 공인 점수가 아닙니다. 태블릿 칸 안쪽 비율과 목표 글자 일치율, 바른 글씨 도전 점수도 연습을 돕는 참고값입니다.</p></div>`;
 }
 
 function refreshReport() {
@@ -2619,6 +2712,7 @@ function buildAskAiQuestion() {
     `- 따라 쓴 문장: ${target || '(정하지 않음)'}`,
     `- 글씨 읽기(OCR) 결과: ${read || '(읽지 못함)'}`
   ];
+  if (Number.isFinite(a.targetMatchPercent)) lines.push(`- 따라 쓸 ${a.practiceCharacter ? '글자' : '문장'}과 일치: ${a.targetMatchPercent}%${a.targetMatchPercent < 50 ? ' (다른 글을 썼거나 OCR이 잘못 읽었을 수 있음)' : ''}`);
   if (Number.isFinite(a.confidence)) lines.push(`- 읽힘 정도: ${a.confidence}% (OCR 참고값이며 공인 점수가 아님)`);
   if (a.weakCharacters?.length) lines.push(`- 다시 써 볼 글자 후보: ${a.weakCharacters.join(', ')}`);
   if (a.spelling) lines.push(`- 맞춤법·띄어쓰기 규칙 점검: ${String(a.spelling).replace(/^\s*규칙 점검\s*[:·]\s*/, '').replace(/\s+/g, ' ').trim()}`);

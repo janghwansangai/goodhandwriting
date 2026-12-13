@@ -81,17 +81,21 @@
                   <ol class="how-steps">
                     <li><b>1</b><span>위 문장을 보고 판에 써요</span></li>
                     <li><b>2</b><span><em>검사하기</em>를 눌러요</span></li>
-                    <li><b>3</b><span>읽힘 · 맞춤법 · 띄어쓰기를 확인해요</span></li>
+                    <li><b>3</b><span>문장 일치 · 읽힘 · 맞춤법 · 띄어쓰기를 확인해요</span></li>
                   </ol>
                   <p class="muted small">사진이나 스캔한 종이도 <b>사진</b> 버튼으로 올릴 수 있어요.</p>
                 </div>
                 <div class="result-content hidden" id="resultContent">
                   <div class="score-row">
-                    <div class="score-ring" id="confidenceRing" style="--value:0"><b id="confidenceLabel">-</b><small>읽힘</small></div>
+                    <div class="score-ring" id="confidenceRing" style="--value:0"><b id="confidenceLabel">-</b><small id="confidenceRingLabel">점수</small></div>
                     <div class="score-copy">
                       <span id="resultModeTag" class="tag hidden">칸 연습 결과</span>
-                      <p id="confidenceCopy">인식률은 글씨가 얼마나 잘 읽히는지 보여줘요.</p>
-                      <div class="bar"><span id="confidenceBar"></span></div>
+                      <p id="confidenceCopy">점수는 따라 쓸 문장을 맞게 썼는지와 글씨가 잘 읽히는지를 함께 봐요.</p>
+                      <div class="score-meters">
+                        <div class="score-meter" id="matchMeter"><span>문장 일치</span><div class="bar"><span id="matchBar"></span></div><b id="matchValue">—</b></div>
+                        <div class="score-meter"><span>읽힘</span><div class="bar"><span id="confidenceBar"></span></div><b id="readValue">—</b></div>
+                      </div>
+                      <p id="scoreDetail" class="score-detail hidden"></p>
                     </div>
                   </div>
                   <div class="result-block">
