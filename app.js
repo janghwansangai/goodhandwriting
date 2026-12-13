@@ -85,7 +85,6 @@ function drawStroke(points) {
 
 canvas.addEventListener('pointerdown', (event) => {
   if (uploadedImage) removeUploadedImage();
-  if (practicingCharacter) document.querySelector('#practiceGuideOverlay').classList.add('hidden');
   event.preventDefault();
   canvas.setPointerCapture(event.pointerId);
   isDrawing = true;
