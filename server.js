@@ -102,6 +102,7 @@ async function handleRequest(req, res) {
     ['/worksheet.css', 'worksheet.css'],
     ['/korean-check.js', 'korean-check.js'],
     ['/ink-guard.js', 'ink-guard.js'],
+    ['/pdf-export.js', 'pdf-export.js'],
     ['/app.js', 'app.js'],
     ['/challenge.js', 'challenge.js'],
     ['/paddle-runtime.js', 'paddle-runtime.js']

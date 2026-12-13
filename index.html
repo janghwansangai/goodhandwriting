@@ -44,7 +44,7 @@
                 </div>
               </div>
 
-              <section class="board-card write-card" aria-label="글씨 쓰는 판">
+              <section class="board-card write-card" aria-label="글씨 쓰는 판" data-no-zoom>
                 <div class="board-toolbar" role="toolbar" aria-label="쓰기 도구">
                   <div class="tool-group">
                     <button class="tool" id="undoButton" type="button" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h9a7 7 0 0 1 0 14h-1"/></svg><span>되돌리기</span></button>
@@ -199,7 +199,7 @@
 
         <!-- 4. 기록 -->
         <section class="view" id="view-records" data-view="records" aria-labelledby="recordsTitle" hidden>
-          <div class="view-head"><div><h1 id="recordsTitle">내 기록</h1><p>검사와 도전 결과를 모아 보고서로 출력해요.</p></div><button id="printReport" class="btn primary" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v7H6z"/></svg>보고서 인쇄</button></div>
+          <div class="view-head"><div><h1 id="recordsTitle">내 기록</h1><p>검사와 도전 결과를 모아 보고서로 출력해요.</p></div><div class="view-actions"><button id="printReport" class="btn primary" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v7H6z"/></svg>보고서 인쇄</button><button id="saveReportPdf" class="btn soft" type="button">PDF 저장</button></div></div>
           <section class="card challenge-badges" aria-labelledby="badgeTitle"><h2 id="badgeTitle">도전 배지</h2><div id="challengeBadges" class="badge-grid"></div></section>
           <section class="card report-card" aria-label="보고서 미리보기"><div id="reportPreview" class="report-preview"></div></section>
         </section>
@@ -272,11 +272,10 @@
         <div class="tablet-check-item"><b>읽힌 글자</b><p id="tabletOcrFeedback">쓰고 잠시 멈추면 자동으로 읽어요.</p></div>
         <div class="tablet-check-item"><b>글자 모양</b><p id="tabletShapeFeedback">칸 안에 쓰면 크기와 가운데 맞춤을 살펴봐요.</p></div>
         <div class="tablet-confidence" id="tabletConfidence">읽힘 —</div>
-        <button id="showTabletCoachResult" class="link-button hidden" type="button">검사 결과 자세히 보기</button>
       </section>
       <footer class="board-foot">
         <div class="tool-group"><button id="tabletUndo" class="btn soft" type="button">되돌리기</button><button id="tabletClear" class="btn soft" type="button">이 쪽 지우기</button><button id="tabletSaveImage" class="btn soft" type="button">저장</button></div>
-        <button id="tabletInspectNow" class="btn primary" type="button">지금 검사</button>
+        <div class="tool-group board-main-actions"><button id="showTabletCoachResult" class="btn soft hidden" type="button">결과 보기</button><button id="tabletInspectNow" class="btn primary" type="button">지금 검사</button></div>
       </footer>
     </dialog>
 
@@ -294,6 +293,11 @@
     </dialog>
 
     <!-- 도전 성공 축하 -->
+    <dialog id="pdfDialog" class="sheet-dialog pdf-dialog" aria-labelledby="pdfDialogTitle">
+      <div class="sheet-head"><h2 id="pdfDialogTitle">PDF로 저장</h2><button id="pdfDialogClose" class="icon-button" type="button" aria-label="닫기">×</button></div>
+      <div class="sheet-body"><p id="pdfDialogText" aria-live="polite">PDF를 만들고 있어요…</p><button id="pdfSaveButton" class="btn primary block" type="button" disabled>PDF 저장 · 공유</button></div>
+    </dialog>
+
     <dialog id="celebrationDialog" class="celebration-dialog" aria-labelledby="celebrationTitle">
       <canvas id="confettiCanvas" aria-hidden="true"></canvas>
       <div class="celebration-card">
@@ -311,6 +315,7 @@
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" crossorigin="anonymous"></script>
     <script src="/korean-check.js" defer></script>
     <script src="/ink-guard.js" defer></script>
+    <script src="/pdf-export.js" defer></script>
     <script src="/app.js" defer></script>
     <script src="/challenge.js" defer></script>
     <script type="module" src="/paddle-runtime.js"></script>

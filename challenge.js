@@ -768,10 +768,9 @@
       <div class="cs-foot">또박또박 · 바른 글씨 도전 — 90점 이상이면 도전 성공! (연습용 참고 점수)</div>
     </div>`;
   }
-  $('#challengePrint').addEventListener('click', async () => {
-    $('#printStage').innerHTML = buildSheetHTML(currentChallenge());
-    try { await document.fonts?.ready; } catch { /* 글꼴을 기다리지 못해도 인쇄합니다. */ }
-    window.print();
+  $('#challengePrint').addEventListener('click', () => {
+    const challenge = currentChallenge();
+    printDocument({ kind: 'fixed', fileName: `또박또박-도전지-${challenge.id || 'sheet'}.pdf`, build: () => buildSheetHTML(challenge) });
   });
 
   // ---------- 진행 표시 ----------

@@ -554,23 +554,64 @@ dialog::backdrop { background: rgb(20 28 23 / 45%); }
 .challenge-sheet .cs-practice-label { position: absolute; height: 6mm; padding-top: 1.6mm; border-top: .3mm dashed #b9c7bd; color: #8a978d; font-size: 8pt; text-align: center; }
 .challenge-sheet .cs-model.practice { color: #c3dccb; }
 .challenge-sheet .cs-cell.practice { border-color: #c8ddce; }
-.challenge-sheet .cs-foot { left: 24mm; top: 288mm; width: 162mm; color: #7a877e; font-size: 8pt; text-align: center; }
+.challenge-sheet .cs-foot { left: 24mm; top: 283mm; width: 162mm; color: #7a877e; font-size: 8pt; text-align: center; }
 
 /* ---------- 인쇄: 앱 화면은 숨기고 인쇄용 영역만 ---------- */
 @page { size: A4 portrait; margin: 0; }
 @media print {
   body > *:not(#printStage) { display: none !important; }
-  body { background: #fff !important; }
+  /* html 바탕색(연한 베이지)이 마지막 쪽의 빈 곳에 찍히지 않게 흰색으로 둡니다(잉크 절약). */
+  html, body { background: #fff !important; }
 }
 
 /* ---------- 손 터치 거르기 (2026-12-13, ink-guard.js와 함께)
    글씨를 쓰는 동안(html.inking)에는 받친 손이 판 밖에 닿아도 화면이 밀리거나 글자가 선택되지 않게 합니다. */
 html.inking, html.inking body { overscroll-behavior: none; }
 html.inking body * { touch-action: none !important; -webkit-user-select: none !important; user-select: none !important; }
-/* 손가락·터치 화면: 판 아래 손을 받칠 여유를 두고, 판을 화면 가장자리(뒤로 가기 밀기 영역)에서 조금 띄웁니다. */
+/* 손가락·터치 화면: 판을 화면 가장자리(뒤로 가기 밀기 영역)에서 조금 띄웁니다. */
 @media (pointer: coarse) {
-  .analyze-button { margin-top: 10px; }
   .write-card:fullscreen, .write-card.focus-mode { padding-left: max(22px, env(safe-area-inset-left)); padding-right: max(22px, env(safe-area-inset-right)); }
   .tablet-board-wrap { padding-left: 12px; padding-right: 12px; }
   .challenge-board-stage { padding-left: 14px; padding-right: 14px; }
 }
+
+/* ---------- 터치 화면 쓰기 (2026-12-13)
+   1) 버튼을 쓰기 판 위로: 판 아래에 손을 받치고 쓰면 검사·채점 버튼이 눌리던 문제.
+   2) 화면 확대·흔들림 막기: 두 번 톡 확대, 손가락+손바닥 확대, 입력칸 자동 확대(iPhone),
+      주소창이 숨었다 나올 때 dvh가 바뀌어 판 크기가 달라지던 흔들림, 대화상자 뒤 화면 밀림. */
+html { touch-action: manipulation; }
+html:has(dialog[open]) { overflow: hidden; overscroll-behavior: none; }
+.board-dialog { overscroll-behavior: none; }
+.view-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.board-main-actions { display: flex; gap: 8px; }
+@media (pointer: coarse) {
+  select, input[type="text"], textarea, .select-chip select { font-size: 16px; }
+  .write-card { touch-action: pan-y; }
+  .write-card:fullscreen, .write-card.focus-mode { height: 100vh; height: 100svh; }
+  .write-card .board-toolbar { order: -2; }
+  .write-card .analyze-button { order: -1; }
+  .write-card:fullscreen, .write-card.focus-mode { grid-template-rows: auto auto minmax(0, 1fr); }
+  .board-dialog { height: 100vh; height: 100svh; }
+  .board-dialog, .board-dialog * { touch-action: none; }
+  .board-dialog :is(textarea, .tablet-check-panel, .tablet-check-panel *, .tablet-extra-pick-list, .tablet-extra-pick-list *, .tablet-text-edit, .tablet-text-edit *) { touch-action: pan-x pan-y; }
+  .board-dialog .board-head { order: -2; }
+  .board-dialog .board-foot { order: -1; border-top: 0; border-bottom: 1px solid var(--line); }
+  .tablet-practice-dialog[open] { grid-template-rows: auto auto auto minmax(0, 1fr) auto; }
+  .challenge-board-dialog[open] { grid-template-rows: auto auto minmax(0, 1fr); }
+}
+@media (pointer: coarse) and (min-width: 600px) {
+  .canvas-wrap { height: clamp(240px, 46vh, 560px); height: clamp(240px, 46svh, 560px); }
+}
+@media (pointer: coarse) and (max-height: 520px) and (orientation: landscape) {
+  .canvas-wrap { height: calc(100svh - 190px); }
+}
+@media (max-width: 599px) {
+  /* 도전 판 머리: 닫기 단추가 따로 한 줄을 차지하지 않게 제목 옆에 둡니다. */
+  .challenge-board-dialog .board-head { flex-wrap: nowrap; align-items: flex-start; }
+  .challenge-board-dialog .board-title small { font-size: 12.5px; line-height: 1.35; }
+  .tablet-practice-dialog .board-foot .board-main-actions { flex: 1; min-width: 0; }
+  .board-main-actions .btn { min-height: 44px; }
+  .board-main-actions .btn.primary { flex: 1; min-width: 0; }
+  .board-main-actions .btn.soft { padding: 0 9px; font-size: 13.5px; }
+}
+

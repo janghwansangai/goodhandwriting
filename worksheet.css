@@ -99,6 +99,12 @@
   .diagnostic-print-page .diagnostic-sentence{margin:12mm 0 3mm;font-size:13pt}
   .diagnostic-print-page .worksheet-preview-foot{margin-top:5mm;font-size:8pt}
   .print-report{padding:16mm}
+  /* 2026-12-13: 보고서는 종이 여백(@page, app.js setPrintKind)으로 쪽마다 위아래 여백을 두므로 안쪽 여백·297mm 높이를 쓰지 않습니다.
+     예전에는 종이 여백 0 + 안쪽 여백이라 둘째 쪽부터 글이 종이 끝에 붙어 잘렸습니다. */
+  #printStage[data-kind="report"]{width:auto}
+  #printStage[data-kind="report"] .print-page,#printStage[data-kind="report"] .print-report{width:auto;min-height:0;padding:0 1mm}
+  .print-report .report-cover,.print-report .report-stat,.print-report .report-tablet-entry,.print-report .report-section li,.print-report img{break-inside:avoid;page-break-inside:avoid}
+  .print-report .report-section h4{break-after:avoid;page-break-after:avoid}
   .print-report .report-cover{padding:10mm}
   .print-report .report-cover h3{font-size:21pt}
   .print-report .report-section h4{font-size:12pt}

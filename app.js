@@ -1619,6 +1619,8 @@ async function inspectTabletWriting({ automatic = false } = {}) {
     const record = saveTabletReportRecord({ result, recognized, readable, targetText, pageIndex, sessionId, boundary, writingImage, shape });
     showTabletResultInCoach(record, result);
     document.querySelector('#showTabletCoachResult').classList.remove('hidden');
+    // '지금 검사'를 직접 눌렀으면 검사가 끝난 뒤 결과 화면으로 옮겨 갑니다(자동 검사는 쓰던 판에 그대로 둡니다).
+    if (!automatic && tabletDialog.open && stillSamePage) goToTabletResult();
   } catch (error) {
     tabletOcrFeedback.textContent = error.message || '검사를 완료하지 못했어요.';
     tabletConfidence.textContent = 'OCR 확인 필요';
@@ -1692,13 +1694,18 @@ function showTabletResultInCoach(record, ocrResult) {
   document.querySelector('.api-status').innerHTML = '<span></span> 태블릿 연습 결과';
 }
 
-document.querySelector('#showTabletCoachResult').addEventListener('click', () => {
+// 결과 화면으로 갈 때는 쓰던 칸 연습을 그대로 남겨 두고, 다시 '칸 연습'을 누르면 이어서 씁니다.
+let tabletResumeSession = null;
+function goToTabletResult() {
+  tabletResumeSession = tabletSessionId;
   tabletDialog.close();
   showView('write');
+  showToast('칸 연습 검사 결과예요. ‘칸 연습’을 누르면 쓰던 곳에서 이어서 써요.');
   requestAnimationFrame(() => {
     document.querySelector('#resultCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
-});
+}
+document.querySelector('#showTabletCoachResult').addEventListener('click', goToTabletResult);
 
 function scheduleTabletAutoInspect() {
   clearTimeout(tabletAutoInspectTimer);
@@ -1706,6 +1713,18 @@ function scheduleTabletAutoInspect() {
 }
 
 function openTabletPractice() {
+  if (tabletResumeSession && tabletResumeSession === tabletSessionId && tabletStrokesByPage.some((page) => page?.length)) {
+    tabletResumeSession = null;
+    tabletDialog.showModal();
+    requestAnimationFrame(() => {
+      renderTabletPractice();
+      tabletResizeObserver?.disconnect();
+      tabletResizeObserver = new ResizeObserver(() => renderTabletPractice());
+      tabletResizeObserver.observe(tabletCanvas);
+    });
+    return;
+  }
+  tabletResumeSession = null;
   const initialText = document.querySelector('#practicePrompt').textContent.trim();
   tabletTextInput.value = initialText;
   const matchingContent = Object.entries(tabletPracticeContents).find(([, item]) => item.text === initialText);
@@ -2274,8 +2293,7 @@ worksheetText.addEventListener('input', () => {
   refreshWorksheet();
 });
 document.querySelector('#printWorksheet').addEventListener('click', () => {
-  document.querySelector('#printStage').innerHTML = buildWorksheetHTML();
-  window.print();
+  printDocument({ kind: 'fixed', fileName: `또박또박-연습지-${new Date().toISOString().slice(0, 10)}.pdf`, build: buildWorksheetHTML });
 });
 
 // localStorage에서 읽은 값이므로 우리가 만든 data URL 형식일 때만 이미지로 넣습니다.
@@ -2300,15 +2318,105 @@ function buildReportHTML() {
 function refreshReport() {
   document.querySelector('#reportPreview').innerHTML = buildReportHTML();
 }
+const reportFileName = () => `또박또박-글씨-보고서-${new Date().toISOString().slice(0, 10)}.pdf`;
 document.querySelector('#printReport').addEventListener('click', () => {
-  document.querySelector('#printStage').innerHTML = `<div class="print-page print-report">${buildReportHTML()}</div>`;
-  window.print();
+  printDocument({ kind: 'report', fileName: reportFileName(), build: () => `<div class="print-page print-report">${buildReportHTML()}</div>` });
 });
+document.querySelector('#saveReportPdf').addEventListener('click', () => {
+  makePdfForUser({ kind: 'report', fileName: reportFileName(), html: `<div class="print-report">${buildReportHTML()}</div>`, intro: '보고서를 PDF로 만들었어요.' });
+});
+
+// ---------- 인쇄 · PDF로 저장 (2026-12-13) ----------
+// 쪽이 정해진 A4(연습지·도전지)는 종이 여백 0에 쪽 안쪽 여백으로, 길게 이어지는 보고서는 종이 여백을 두고 인쇄합니다.
+// 여백 0으로 보고서를 찍으면 둘째 쪽부터 글이 종이 끝에 붙어 잘렸습니다.
+function setPrintKind(kind) {
+  let style = document.querySelector('#printPageStyle');
+  if (!style) {
+    style = document.createElement('style');
+    style.id = 'printPageStyle';
+    document.head.append(style);
+  }
+  const m = PdfExport.REPORT_MARGIN;
+  style.textContent = kind === 'report'
+    ? `@page { size: A4 portrait; margin: ${m.top}mm ${m.right}mm ${m.bottom}mm ${m.left}mm; }`
+    : '@page { size: A4 portrait; margin: 0; }';
+  document.querySelector('#printStage').dataset.kind = kind;
+}
+
+// 인쇄 화면을 엽니다. 휴대폰 앱 안 브라우저처럼 인쇄 화면이 열리지 않으면 PDF를 만들어 저장·공유 화면을 보여 줍니다.
+// (프린터가 없을 때: 안드로이드 Chrome·iPhone Safari의 인쇄 화면에는 'PDF로 저장'이 있습니다.)
+async function printDocument({ kind, fileName, build }) {
+  const html = build();
+  document.querySelector('#printStage').innerHTML = html;
+  setPrintKind(kind);
+  try { await document.fonts?.ready; } catch { /* 글꼴을 기다리지 못해도 인쇄합니다. */ }
+  let opened = false;
+  const mark = () => { opened = true; };
+  const onVisibility = () => { if (document.hidden) mark(); };
+  window.addEventListener('beforeprint', mark);
+  window.addEventListener('blur', mark);
+  document.addEventListener('visibilitychange', onVisibility);
+  try {
+    window.print();
+  } catch {
+    /* 인쇄를 지원하지 않는 브라우저 */
+  }
+  setTimeout(() => {
+    window.removeEventListener('beforeprint', mark);
+    window.removeEventListener('blur', mark);
+    document.removeEventListener('visibilitychange', onVisibility);
+    if (opened) return;
+    const pdfHTML = kind === 'report' ? html.replace('class="print-page print-report"', 'class="print-report"') : html;
+    makePdfForUser({ kind, fileName, html: pdfHTML, intro: '이 브라우저에서는 인쇄 화면이 열리지 않아 PDF로 만들었어요.' });
+  }, 1500);
+}
 
 // 인쇄가 끝나면 인쇄용 내용을 비워, 다음 미리보기·인쇄에 이전 용지가 섞이지 않게 합니다.
 window.addEventListener('afterprint', () => {
   document.querySelector('#printStage').innerHTML = '';
 });
+
+const pdfDialog = document.querySelector('#pdfDialog');
+let pdfReady = null;
+async function makePdfForUser({ kind, fileName, html, intro }) {
+  pdfReady = null;
+  const text = document.querySelector('#pdfDialogText');
+  const save = document.querySelector('#pdfSaveButton');
+  save.disabled = true;
+  text.textContent = 'PDF를 만들고 있어요…';
+  if (!pdfDialog.open) pdfDialog.showModal();
+  try {
+    const blob = await PdfExport.make({ kind, html, onProgress: (message) => { text.textContent = message; } });
+    pdfReady = { blob, fileName };
+    text.textContent = `${intro} 아래 버튼으로 저장하거나 다른 앱(파일·드라이브·프린터)으로 보낼 수 있어요. (${Math.max(1, Math.round(blob.size / 1024))}KB)`;
+    save.disabled = false;
+  } catch (error) {
+    text.textContent = `${error.message || 'PDF를 만들지 못했어요.'} 주소를 Chrome이나 Safari에서 열면 인쇄 화면에서 PDF로 저장할 수 있어요.`;
+  }
+}
+// 버튼을 누른 순간(사용자 동작)에 공유·저장해야 휴대폰 브라우저가 막지 않습니다.
+document.querySelector('#pdfSaveButton').addEventListener('click', async () => {
+  if (!pdfReady) return;
+  const file = new File([pdfReady.blob], pdfReady.fileName, { type: 'application/pdf' });
+  const touchDevice = window.matchMedia('(pointer: coarse)').matches;
+  if (touchDevice && navigator.canShare?.({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: pdfReady.fileName });
+      return;
+    } catch (error) {
+      if (error?.name === 'AbortError') return;
+    }
+  }
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(pdfReady.blob);
+  link.download = pdfReady.fileName;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 4000);
+  showToast('PDF를 저장했어요. 다운로드 폴더를 확인해 주세요.');
+});
+document.querySelector('#pdfDialogClose').addEventListener('click', () => pdfDialog.close());
 
 document.querySelectorAll('[data-close-dialog]').forEach((button) => {
   button.addEventListener('click', () => document.querySelector(`#${button.dataset.closeDialog}`).close());

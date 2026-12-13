@@ -59,21 +59,37 @@
     }
   }
   const onInkCanvas = (target) => Boolean(target?.closest?.('[data-ink]'));
+  // 버튼 누름마다 '글씨를 쓰는 동안 눌렸는지'와 '손바닥만큼 넓게 닿았는지'를 기억합니다.
+  const pressSizes = new Map();
   document.addEventListener('pointerdown', (event) => {
     if (event.pointerType === 'mouse' || onInkCanvas(event.target)) return;
     openPresses.set(event.pointerId, inkContacts > 0);
+    pressSizes.set(event.pointerId, contactSize(event));
   }, true);
+  document.addEventListener('pointermove', (event) => {
+    if (pressSizes.has(event.pointerId)) pressSizes.set(event.pointerId, Math.max(pressSizes.get(event.pointerId), contactSize(event)));
+  }, { capture: true, passive: true });
   document.addEventListener('pointerup', (event) => {
-    if (openPresses.get(event.pointerId) && enabled) blockClickUntil = now() + 600;
+    const palmSized = event.pointerType === 'touch' && (pressSizes.get(event.pointerId) || 0) > palmThreshold();
+    if ((openPresses.get(event.pointerId) || palmSized) && enabled) blockClickUntil = now() + 600;
     openPresses.delete(event.pointerId);
+    pressSizes.delete(event.pointerId);
   }, true);
-  document.addEventListener('pointercancel', (event) => openPresses.delete(event.pointerId), true);
+  document.addEventListener('pointercancel', (event) => { openPresses.delete(event.pointerId); pressSizes.delete(event.pointerId); }, true);
   document.addEventListener('click', (event) => {
     if (now() > blockClickUntil || onInkCanvas(event.target)) return;
     blockClickUntil = 0;
     event.preventDefault();
     event.stopImmediatePropagation();
   }, true);
+  // 쓰기 화면에서 손가락 두 개(손가락+손바닥)가 닿아 화면이 확대·축소되지 않게 합니다.
+  // Chrome·안드로이드는 CSS touch-action으로 막고, iPhone·iPad Safari는 확대 제스처 이벤트를 막아야 합니다.
+  const noZoomArea = (target) => document.documentElement.classList.contains('inking')
+    || Boolean(document.querySelector('dialog.board-dialog[open]'))
+    || Boolean(target?.closest?.('[data-no-zoom], [data-ink]'));
+  ['gesturestart', 'gesturechange'].forEach((type) => document.addEventListener(type, (event) => {
+    if (noZoomArea(event.target)) event.preventDefault();
+  }, { passive: false }));
   // 길게 누르면 뜨는 메뉴(안드로이드·윈도우 터치)를 쓰기 판에서는 띄우지 않습니다.
   document.addEventListener('contextmenu', (event) => { if (onInkCanvas(event.target)) event.preventDefault(); }, true);
 
