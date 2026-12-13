@@ -384,6 +384,7 @@ function setResult(data) {
       : percent >= 60 ? '대부분 읽혔어요. 표시된 단어를 한 번 더 살펴봐요.'
         : '읽기 어려운 부분이 있어요. 천천히 다시 써보면 좋아요.';
   const text = data.text?.trim() || '글씨를 읽지 못했어요. 사진을 밝게 찍어 다시 시도해 주세요.';
+  document.querySelector('#resultModeTag').classList.add('hidden');
   document.querySelector('#recognizedText').textContent = text;
   document.querySelector('#recognizedEditor').value = text;
 
@@ -1014,7 +1015,10 @@ async function inspectTabletWriting({ automatic = false } = {}) {
       : '글자를 아직 읽지 못했어요. 획을 조금 크게 써보세요.';
     tabletConfidence.textContent = `OCR ${confidencePercent(result.confidence) ?? '—'}% · 목표 일치 ${readable ?? '—'}%`;
     tabletConfidence.title = 'OCR confidence와 목표 문장 일치율은 글씨 모양의 정답 점수가 아닌 참고값입니다.';
-    saveTabletReportRecord({ result, recognized, readable, targetText: (tabletPages[tabletPageIndex] || []).join('\n') });
+    const targetText = (tabletPages[tabletPageIndex] || []).join('\n');
+    const record = saveTabletReportRecord({ result, recognized, readable, targetText });
+    showTabletResultInCoach(record, result);
+    document.querySelector('#showTabletCoachResult').classList.remove('hidden');
   } catch (error) {
     tabletOcrFeedback.textContent = error.message || '검사를 완료하지 못했어요.';
     tabletConfidence.textContent = 'OCR 확인 필요';
@@ -1033,6 +1037,13 @@ function tabletReportThumbnail() {
 function saveTabletReportRecord({ result, recognized, readable, targetText }) {
   const recordId = `${tabletSessionId || 'tablet-session'}:${tabletPageIndex}`;
   const existing = analysisHistory.find((item) => item.id === recordId);
+  const expectedCharacters = String(targetText || '').replace(/\s/g, '');
+  const missing = findUnrecognizedExpectedCharacters(expectedCharacters, recognized.replace(/\s/g, ''));
+  const lowConfidenceCharacters = (result.words || [])
+    .filter((word) => Number.isFinite(word.confidence) && word.confidence < 0.7)
+    .flatMap((word) => [...word.text])
+    .filter((character) => /[가-힣]/.test(character));
+  const weakCharacters = [...new Set([...missing, ...lowConfidenceCharacters])];
   const record = {
     ...(existing || {}),
     id: recordId,
@@ -1044,6 +1055,7 @@ function saveTabletReportRecord({ result, recognized, readable, targetText }) {
     targetMatchPercent: readable,
     tabletBoundaryPercent: Number.isFinite(Number(tabletBoundaryFeedback.dataset.score)) ? Number(tabletBoundaryFeedback.dataset.score) : null,
     tabletExpectedCellsFilled: tabletBoundaryFeedback.dataset.occupancy || null,
+    weakCharacters,
     tabletPage: tabletPageIndex + 1,
     spelling: '',
     weakCharacters: [],
@@ -1052,6 +1064,7 @@ function saveTabletReportRecord({ result, recognized, readable, targetText }) {
     createdAt: new Date().toISOString()
   };
   analysisHistory = [record, ...analysisHistory.filter((item) => item.id !== recordId)].slice(0, 30);
+  lastAnalysis = record;
   try {
     localStorage.setItem('ttoBakReports', JSON.stringify(analysisHistory));
   } catch {
@@ -1063,7 +1076,47 @@ function saveTabletReportRecord({ result, recognized, readable, targetText }) {
       showToast('기기 저장 공간이 부족해 보고서 기록을 저장하지 못했어요.');
     }
   }
+  return record;
 }
+
+function showTabletResultInCoach(record, ocrResult) {
+  const text = record.tabletOcrText || record.text || '글자를 읽지 못했어요. 획을 조금 크게 써보세요.';
+  resultEmpty.classList.add('hidden');
+  resultError.classList.add('hidden');
+  resultContent.classList.remove('hidden');
+  document.querySelector('#resultModeTag').classList.remove('hidden');
+  document.querySelector('#confidenceLabel').textContent = record.confidence == null ? '측정 불가' : `${record.confidence}%`;
+  document.querySelector('#confidenceBar').style.width = `${record.confidence ?? 0}%`;
+  document.querySelector('#confidenceCopy').textContent = `태블릿 연습 · 칸 안쪽 획 ${record.tabletBoundaryPercent ?? '—'}% · 목표 칸 채움 ${record.tabletExpectedCellsFilled ? `${record.tabletExpectedCellsFilled}%` : '—'} · 목표 글자 일치 ${record.targetMatchPercent ?? '—'}%. 모두 참고용 지표예요.`;
+  document.querySelector('#recognizedText').textContent = text;
+  document.querySelector('#recognizedEditor').value = text;
+  document.querySelector('#proofreadComparison').classList.add('hidden');
+  document.querySelector('#spellingFeedback').textContent = `태블릿 OCR이 읽은 문장입니다. 따라 쓴 내용: ${record.targetText || '직접 입력'}. 맞춤법은 OCR과 별도로 교정할 수 있어요.`;
+  document.querySelector('#proofreadButton').disabled = !solarProofreadAvailable;
+  document.querySelector('#proofreadButton').textContent = solarProofreadAvailable ? 'OCR 문장 교정하기' : 'Solar API 연결 필요';
+  const words = document.querySelector('#wordList');
+  words.replaceChildren();
+  (ocrResult.words || []).forEach((word) => {
+    if (!word.text) return;
+    const chip = document.createElement('span');
+    const percent = confidencePercent(word.confidence);
+    chip.className = `word-chip${percent !== null && percent < 70 ? ' low' : ''}`;
+    chip.textContent = percent === null ? word.text : `${word.text} · ${percent}%`;
+    words.append(chip);
+  });
+  document.querySelector('#weakPracticeLetters').textContent = record.weakCharacters?.length
+    ? record.weakCharacters.join(' · ')
+    : '이번 검사에서 뚜렷하게 어려운 글자를 찾지 못했어요.';
+  document.querySelector('#printWeakWorksheet').disabled = !record.weakCharacters?.length;
+  document.querySelector('.api-status').innerHTML = '<span></span> 태블릿 연습 결과';
+}
+
+document.querySelector('#showTabletCoachResult').addEventListener('click', () => {
+  tabletDialog.close();
+  requestAnimationFrame(() => {
+    document.querySelector('#resultCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+});
 
 function scheduleTabletAutoInspect() {
   clearTimeout(tabletAutoInspectTimer);
