@@ -693,6 +693,8 @@ const tabletCanvas = document.querySelector('#tabletPracticeCanvas');
 const tabletContext = tabletCanvas.getContext('2d');
 const tabletGuideCanvas = document.querySelector('#tabletGuideCanvas');
 const tabletGuideContext = tabletGuideCanvas.getContext('2d');
+const tabletInkCanvas = document.querySelector('#tabletInkCanvas');
+const tabletInkContext = tabletInkCanvas.getContext('2d');
 const tabletTextInput = document.querySelector('#tabletPracticeText');
 const tabletContentSelect = document.querySelector('#tabletContentSelect');
 const tabletBoundaryFeedback = document.querySelector('#tabletBoundaryFeedback');
@@ -714,7 +716,7 @@ function makeTabletLines(text, columns) {
 }
 
 function getTabletLayout() {
-  const rect = tabletCanvas.getBoundingClientRect();
+  const rect = tabletInkCanvas.getBoundingClientRect();
   const width = Math.max(280, rect.width);
   const height = Math.max(180, rect.height);
   const columns = Math.max(6, Math.min(22, Math.floor((width - 40) / 50)));
@@ -740,7 +742,7 @@ function makeTabletPages(text, columns, rowsPerPage) {
 }
 
 function tabletPoint(event) {
-  const rect = tabletCanvas.getBoundingClientRect();
+  const rect = tabletInkCanvas.getBoundingClientRect();
   return { x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height };
 }
 
@@ -857,13 +859,18 @@ function renderTabletPractice() {
   tabletCanvas.height = Math.round(layout.height * ratio);
   tabletGuideCanvas.width = tabletCanvas.width;
   tabletGuideCanvas.height = tabletCanvas.height;
+  tabletInkCanvas.width = tabletCanvas.width;
+  tabletInkCanvas.height = tabletCanvas.height;
   tabletContext.setTransform(ratio, 0, 0, ratio, 0, 0);
   tabletGuideContext.setTransform(ratio, 0, 0, ratio, 0, 0);
+  tabletInkContext.setTransform(ratio, 0, 0, ratio, 0, 0);
   tabletPages = makeTabletPages(tabletTextInput.value, layout.columns, layout.rowsPerPage);
   while (tabletStrokesByPage.length < tabletPages.length) tabletStrokesByPage.push([]);
   if (tabletPageIndex >= tabletPages.length) tabletPageIndex = tabletPages.length - 1;
+  tabletGuideContext.clearRect(0, 0, layout.width, layout.height);
+  tabletInkContext.clearRect(0, 0, layout.width, layout.height);
   drawPracticeGrid(tabletContext, layout, tabletPages[tabletPageIndex] || [], tabletGuideContext);
-  (tabletStrokesByPage[tabletPageIndex] || []).forEach((stroke) => drawTabletStroke(tabletContext, stroke, layout.width, layout.height));
+  (tabletStrokesByPage[tabletPageIndex] || []).forEach((stroke) => drawTabletStroke(tabletInkContext, stroke, layout.width, layout.height));
   updateTabletPageStatus();
   updateTabletBoundaryFeedback();
 }
@@ -941,14 +948,14 @@ function scheduleTabletBoundaryFeedback() {
 
 function drawTabletSegment(previous, point) {
   if (!tabletLayout) return;
-  tabletContext.beginPath();
-  tabletContext.lineCap = 'round';
-  tabletContext.lineJoin = 'round';
-  tabletContext.strokeStyle = '#283d30';
-  tabletContext.lineWidth = 3.5;
-  tabletContext.moveTo(previous.x * tabletLayout.width, previous.y * tabletLayout.height);
-  tabletContext.lineTo(point.x * tabletLayout.width, point.y * tabletLayout.height);
-  tabletContext.stroke();
+  tabletInkContext.beginPath();
+  tabletInkContext.lineCap = 'round';
+  tabletInkContext.lineJoin = 'round';
+  tabletInkContext.strokeStyle = '#283d30';
+  tabletInkContext.lineWidth = 3.5;
+  tabletInkContext.moveTo(previous.x * tabletLayout.width, previous.y * tabletLayout.height);
+  tabletInkContext.lineTo(point.x * tabletLayout.width, point.y * tabletLayout.height);
+  tabletInkContext.stroke();
 }
 
 function tabletInkImage() {
@@ -970,16 +977,28 @@ function tabletPracticeImageDataURL(scale = 1, mimeType = 'image/png', quality =
   output.width = Math.max(1, Math.round(tabletLayout.width * scale));
   output.height = Math.max(1, Math.round(tabletLayout.height * scale));
   const ctx = output.getContext('2d');
-  ctx.scale(scale, scale);
+  const gridCanvas = document.createElement('canvas');
+  gridCanvas.width = output.width;
+  gridCanvas.height = output.height;
+  const gridCtx = gridCanvas.getContext('2d');
+  gridCtx.scale(scale, scale);
   const guideCanvas = document.createElement('canvas');
   guideCanvas.width = output.width;
   guideCanvas.height = output.height;
   const guideCtx = guideCanvas.getContext('2d');
   guideCtx.scale(scale, scale);
-  drawPracticeGrid(ctx, tabletLayout, tabletPages[tabletPageIndex] || [], guideCtx);
-  (tabletStrokesByPage[tabletPageIndex] || []).forEach((stroke) => drawTabletStroke(ctx, stroke, tabletLayout.width, tabletLayout.height));
+  drawPracticeGrid(gridCtx, tabletLayout, tabletPages[tabletPageIndex] || [], guideCtx);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(gridCanvas, 0, 0);
   ctx.drawImage(guideCanvas, 0, 0);
+  // 학생의 필기는 안내 글자 위에 합성해 바탕 글자보다 앞에 보이게 합니다.
+  const inkCanvas = document.createElement('canvas');
+  inkCanvas.width = output.width;
+  inkCanvas.height = output.height;
+  const inkCtx = inkCanvas.getContext('2d');
+  inkCtx.scale(scale, scale);
+  (tabletStrokesByPage[tabletPageIndex] || []).forEach((stroke) => drawTabletStroke(inkCtx, stroke, tabletLayout.width, tabletLayout.height, 3.5));
+  ctx.drawImage(inkCanvas, 0, 0);
   return output.toDataURL(mimeType, quality);
 }
 
@@ -1156,19 +1175,19 @@ tabletTextInput.addEventListener('input', () => {
   tabletConfidence.textContent = '읽힘 —';
   renderTabletPractice();
 });
-tabletCanvas.addEventListener('pointerdown', (event) => {
+tabletInkCanvas.addEventListener('pointerdown', (event) => {
   event.preventDefault();
-  tabletCanvas.setPointerCapture(event.pointerId);
+  tabletInkCanvas.setPointerCapture(event.pointerId);
   const point = tabletPoint(event);
   tabletActiveStroke = [point];
   if (!tabletStrokesByPage[tabletPageIndex]) tabletStrokesByPage[tabletPageIndex] = [];
   tabletStrokesByPage[tabletPageIndex].push(tabletActiveStroke);
-  tabletContext.save();
-  drawTabletStroke(tabletContext, tabletActiveStroke, tabletLayout.width, tabletLayout.height);
-  tabletContext.restore();
+  tabletInkContext.save();
+  drawTabletStroke(tabletInkContext, tabletActiveStroke, tabletLayout.width, tabletLayout.height);
+  tabletInkContext.restore();
   updateTabletBoundaryFeedback();
 });
-tabletCanvas.addEventListener('pointermove', (event) => {
+tabletInkCanvas.addEventListener('pointermove', (event) => {
   if (!tabletActiveStroke) return;
   event.preventDefault();
   const point = tabletPoint(event);
@@ -1183,9 +1202,9 @@ function finishTabletStroke() {
   updateTabletBoundaryFeedback();
   scheduleTabletAutoInspect();
 }
-tabletCanvas.addEventListener('pointerup', finishTabletStroke);
-tabletCanvas.addEventListener('pointercancel', finishTabletStroke);
-tabletCanvas.addEventListener('lostpointercapture', finishTabletStroke);
+tabletInkCanvas.addEventListener('pointerup', finishTabletStroke);
+tabletInkCanvas.addEventListener('pointercancel', finishTabletStroke);
+tabletInkCanvas.addEventListener('lostpointercapture', finishTabletStroke);
 
 document.querySelector('#tabletPrevPage').addEventListener('click', () => {
   if (tabletPageIndex <= 0) return;
@@ -1506,9 +1525,12 @@ function buildWorksheetHTML({ forPrint = false } = {}) {
   const attribution = type === 'trace' && selectedContent && selectedContent.author !== '연습 문장'
     ? `<p class="worksheet-source">${escapeHTML(selectedContent.author)} · 「${escapeHTML(selectedContent.label)}」 · <a href="${selectedContent.source}" target="_blank" rel="noreferrer">위키문헌 원문 ↗</a> · 저작권 보호기간 만료 작품</p>` : '';
   const createSquareRow = (line, faint = false) => {
-      const cells = Array.from(line).map((character) => character === ' '
-      ? '<span class="practice-char-cell practice-space-cell"></span>'
-      : `<span class="practice-char-cell${faint ? ' guide-square' : ''}"><i></i><i></i><i></i><i></i><b>${faint ? escapeHTML(character) : ''}</b></span>`).join('');
+    const characters = Array.from(line || '').slice(0, 16);
+    while (characters.length < 16) characters.push('');
+    const cells = characters.map((character) => {
+      const visible = Boolean(character && !/\s/.test(character));
+      return `<span class="practice-char-cell${faint && visible ? ' guide-square' : ''}${visible ? '' : ' practice-empty-cell'}"><i></i><i></i><i></i><i></i><b>${faint && visible ? escapeHTML(character) : ''}</b></span>`;
+    }).join('');
     return `<div class="practice-square-row">${cells}</div>`;
   };
   if (type === 'trace') {
@@ -1517,11 +1539,12 @@ function buildWorksheetHTML({ forPrint = false } = {}) {
     const pageCount = Math.max(1, Math.ceil(chunks.length / rowsPerPage));
     const pages = Array.from({ length: pageCount }, (_, pageIndex) => {
       const entries = chunks.slice(pageIndex * rowsPerPage, (pageIndex + 1) * rowsPerPage);
-      while (entries.length < rowsPerPage) entries.push(chunks[(pageIndex * rowsPerPage + entries.length) % chunks.length]);
+      while (entries.length < rowsPerPage) entries.push('');
       const pageClass = forPrint ? 'print-page trace-print-page' : 'trace-print-page';
       const pageTitle = pageCount > 1 ? `${title} <small>${pageIndex + 1} / ${pageCount}쪽</small>` : title;
-      const markup = entries.map((line) => `<div class="trace-entry">${createSquareRow(line, true)}${createSquareRow(line)}</div>`).join('');
-      return `<div class="${pageClass}"><h3>${pageTitle}</h3><div class="worksheet-meta"><span>이름: __________________</span><span>날짜: ______년 ___월 ___일</span></div><p class="worksheet-instruction">옅은 글씨를 보고, 한 글자씩 사각 칸에 따라 쓴 뒤 아래 칸에 혼자 써봐요.</p>${attribution}<div class="trace-practice-content">${markup}</div><p class="worksheet-preview-foot">한 묶음은 한 글자예요 · 옅은 글씨를 따라 쓰고 아래 칸에 다시 써봐요.</p></div>`;
+      const markup = entries.map((line) => `<div class="trace-entry">${createSquareRow(line, true)}${createSquareRow('')}</div>`).join('');
+      const sourceSlot = attribution || '<p class="worksheet-source worksheet-source-placeholder" aria-hidden="true"></p>';
+      return `<div class="${pageClass}"><h3>${pageTitle}</h3><div class="worksheet-meta"><span>이름: __________________</span><span>날짜: ______년 ___월 ___일</span></div><p class="worksheet-instruction">옅은 글씨를 보고, 한 글자씩 사각 칸에 따라 쓴 뒤 아래 칸에 혼자 써봐요.</p>${sourceSlot}<div class="trace-practice-content">${markup}</div><p class="worksheet-preview-foot">한 묶음은 한 글자예요 · 옅은 글씨를 따라 쓰고 아래 칸에 다시 써봐요.</p></div>`;
     });
     if (forPrint) return pages.join('');
     return `${pageCount > 1 ? `<div class="diagnostic-preview-note">큰 글씨 칸으로 A4 ${pageCount}장을 만들어요. 현재 미리보기는 첫 장입니다.</div>` : ''}<div class="worksheet-preview trace-preview-page">${pages[0]}</div>`;
