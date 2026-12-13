@@ -15,11 +15,9 @@ const cameraSelect = document.querySelector('#cameraSelect');
 const cameraMessage = document.querySelector('#cameraMessage');
 const writeCard = document.querySelector('.write-card');
 
-let isDrawing = false;
 let hasInk = false;
 let strokes = [];
 let redoStack = [];
-let activeStroke = [];
 let uploadedImage = null;
 let cameraStream = null;
 let currentRequestImage = null;
@@ -34,15 +32,15 @@ let tabletPageIndex = 0;
 let tabletLines = [];
 let tabletPages = [];
 let tabletStrokesByPage = [];
-let tabletActiveStroke = null;
 let tabletLayout = null;
 let tabletResizeObserver = null;
 let tabletAutoInspectTimer = null;
 let tabletInspectBusy = false;
 let tabletBoundaryFrame = 0;
 let tabletSessionId = '';
-let drawingPointerId = null;
-let tabletPointerId = null;
+// 손 터치 거르기(ink-guard.js)로 연결한 판. 쓰는 중인 획은 여기서 꺼냅니다.
+let mainInk = null;
+let tabletInk = null;
 let penSeenAt = 0;
 let analysisRunId = 0;
 
@@ -105,17 +103,9 @@ function notePen(event) {
 }
 ['pointerover', 'pointerdown', 'pointermove'].forEach((type) => document.addEventListener(type, notePen, { capture: true, passive: true }));
 
-// 손바닥은 닿는 면적이 넓습니다. 접촉 크기를 알려 주는 기기에서는 넓은 터치를 무시합니다.
-function looksLikePalm(event) {
-  return event.pointerType === 'touch' && (Number(event.width) > 42 || Number(event.height) > 42);
-}
-
-function isPenEraser(event) {
-  return event.pointerType === 'pen' && (event.button === 5 || (event.buttons & 32) === 32);
-}
-
-// 펜을 쓰는 중에는 손바닥(touch) 입력을 무시하고, 동시에 두 번째 손가락이 닿아도 획이 섞이지 않게 합니다.
-function acceptPointer(event, activeId) {
+// 어떤 입력을 글씨로 받을지(펜 전용 모드 등)만 정합니다. 여러 터치 가운데 쓰는 손가락을 고르고
+// 손바닥을 걸러 내는 일은 ink-guard.js가 합니다(휴대폰·태블릿·터치 모니터 공통).
+function allowPointer(event) {
   if (event.pointerType === 'mouse' && event.button !== 0) return false;
   notePen(event);
   if (event.pointerType === 'touch') {
@@ -126,9 +116,9 @@ function acceptPointer(event, activeId) {
       }
       return false;
     }
-    if (Date.now() - penSeenAt < 4000 || looksLikePalm(event)) return false;
+    if (Date.now() - penSeenAt < 4000) return false;
   }
-  return activeId === null || activeId === event.pointerId;
+  return true;
 }
 
 // 필압: 펜을 세게 누르면 굵게, 살살 누르면 가늘게. 점에 p(0~1)가 있으면 그 값을 씁니다.
@@ -234,62 +224,42 @@ function drawCanvasSegment(previous, point, rect = canvas.getBoundingClientRect(
   context.lineTo(point.x * rect.width, point.y * rect.height);
   context.stroke();
 }
-let erasingPointerId = null;
-
-canvas.addEventListener('pointerdown', (event) => {
-  event.preventDefault();
-  if (!acceptPointer(event, drawingPointerId)) return;
-  if (isPenEraser(event)) {
-    erasingPointerId = event.pointerId;
-    try { canvas.setPointerCapture(event.pointerId); } catch { /* 무시 */ }
-    eraseOnCanvas(event);
-    return;
-  }
-  if (uploadedImage) removeUploadedImage();
-  drawingPointerId = event.pointerId;
-  try { canvas.setPointerCapture(event.pointerId); } catch { /* 캡처를 지원하지 않아도 필기는 계속합니다. */ }
-  isDrawing = true;
-  activeStroke = [withPressure(position(event), event)];
-  hasInk = true;
-  updatePlaceholder();
-});
 function eraseOnCanvas(event) {
   const rect = canvas.getBoundingClientRect();
   const before = strokes.length;
   strokes = strokesAfterErase(strokes, position(event), 14 / rect.width, 14 / rect.height);
   if (strokes.length !== before) redrawStrokes();
 }
-canvas.addEventListener('pointermove', (event) => {
-  if (event.pointerId === erasingPointerId) return eraseOnCanvas(event);
-  if (!isDrawing || event.pointerId !== drawingPointerId) return;
-  event.preventDefault();
-  const rect = canvas.getBoundingClientRect();
-  coalescedEvents(event).forEach((sample) => {
-    const point = withPressure(position(sample), sample);
-    const previous = activeStroke[activeStroke.length - 1];
-    activeStroke.push(point);
-    drawCanvasSegment(previous, point, rect);
-  });
+mainInk = InkGuard.attach(canvas, {
+  ready: () => true,
+  allow: allowPointer,
+  point: (event) => withPressure(position(event), event),
+  start() {
+    if (uploadedImage) removeUploadedImage();
+    hasInk = true;
+    updatePlaceholder();
+  },
+  draw(points, from) {
+    if (from === 0) return drawStroke(points);
+    const rect = canvas.getBoundingClientRect();
+    for (let index = from; index < points.length; index += 1) drawCanvasSegment(points[index - 1], points[index], rect);
+  },
+  redraw: () => redrawStrokes(),
+  commit(points) {
+    strokes.push(points);
+    redoStack = [];
+    updatePlaceholder();
+  },
+  erase: eraseOnCanvas
 });
-canvas.addEventListener('pointerup', (event) => { if (event.pointerId === erasingPointerId) erasingPointerId = null; });
-function finishStroke(event) {
-  if (!isDrawing || (event && event.pointerId !== drawingPointerId)) return;
-  isDrawing = false;
-  drawingPointerId = null;
-  strokes.push(activeStroke);
-  redoStack = [];
-  activeStroke = [];
-  updatePlaceholder();
-}
-canvas.addEventListener('pointerup', finishStroke);
-canvas.addEventListener('pointercancel', finishStroke);
-canvas.addEventListener('lostpointercapture', finishStroke);
 
 function redrawStrokes() {
   const canvasRect = canvas.getBoundingClientRect();
   context.clearRect(0, 0, canvasRect.width, canvasRect.height);
+  const live = mainInk?.live() || [];
   strokes.forEach(drawStroke);
-  hasInk = strokes.length > 0;
+  live.forEach(drawStroke);
+  hasInk = strokes.length > 0 || live.length > 0;
   updatePlaceholder();
 }
 
@@ -1219,7 +1189,7 @@ function drawTabletStroke(ctx, stroke, width, height, lineWidth = 3.5) {
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.strokeStyle = '#283d30';
-  if (stroke.some((point) => Number.isFinite(point.p))) {
+  if (stroke.some((point) => Number.isFinite(point.p)) && stroke.length > 1) {
     for (let index = 1; index < stroke.length; index += 1) {
       ctx.beginPath();
       ctx.lineWidth = strokeWidth(lineWidth, stroke[index]);
@@ -1759,8 +1729,7 @@ document.querySelector('#tabletPracticeClose').addEventListener('click', () => t
 tabletDialog.addEventListener('close', () => {
   tabletResizeObserver?.disconnect();
   clearTimeout(tabletAutoInspectTimer);
-  tabletActiveStroke = null;
-  tabletPointerId = null;
+  tabletInk.reset();
 });
 tabletTextInput.addEventListener('input', () => {
   if (tabletContentSelect.value !== 'custom' && tabletTextInput.value !== tabletPracticeContents[tabletContentSelect.value]?.text) tabletContentSelect.value = 'custom';
@@ -1771,7 +1740,6 @@ tabletTextInput.addEventListener('input', () => {
   tabletConfidence.textContent = '읽힘 —';
   renderTabletPractice();
 });
-let tabletErasingPointerId = null;
 function eraseOnTablet(event) {
   if (!tabletLayout) return;
   const list = tabletStrokesByPage[tabletPageIndex] || [];
@@ -1781,52 +1749,31 @@ function eraseOnTablet(event) {
   renderTabletPractice();
   scheduleTabletAutoInspect();
 }
-tabletInkCanvas.addEventListener('pointerdown', (event) => {
-  event.preventDefault();
-  if (!tabletLayout || !acceptPointer(event, tabletPointerId)) return;
-  // 다음 획을 쓰기 시작하면 자동 검사를 미뤄, 글자를 쓰는 도중에 OCR이 돌지 않게 합니다.
-  clearTimeout(tabletAutoInspectTimer);
-  if (isPenEraser(event)) {
-    tabletErasingPointerId = event.pointerId;
-    try { tabletInkCanvas.setPointerCapture(event.pointerId); } catch { /* 무시 */ }
-    eraseOnTablet(event);
-    return;
-  }
-  tabletPointerId = event.pointerId;
-  try { tabletInkCanvas.setPointerCapture(event.pointerId); } catch { /* 캡처 미지원 환경 */ }
-  const point = withPressure(tabletPoint(event), event);
-  tabletActiveStroke = [point];
-  if (!tabletStrokesByPage[tabletPageIndex]) tabletStrokesByPage[tabletPageIndex] = [];
-  tabletStrokesByPage[tabletPageIndex].push(tabletActiveStroke);
-  tabletInkContext.save();
-  drawTabletStroke(tabletInkContext, tabletActiveStroke, tabletLayout.width, tabletLayout.height);
-  tabletInkContext.restore();
-  updateTabletBoundaryFeedback();
-});
-tabletInkCanvas.addEventListener('pointermove', (event) => {
-  if (event.pointerId === tabletErasingPointerId) return eraseOnTablet(event);
-  if (!tabletActiveStroke || event.pointerId !== tabletPointerId) return;
-  event.preventDefault();
-  coalescedEvents(event).forEach((sample) => {
-    const point = withPressure(tabletPoint(sample), sample);
-    const previous = tabletActiveStroke[tabletActiveStroke.length - 1];
-    tabletActiveStroke.push(point);
-    drawTabletSegment(previous, point);
-  });
-  scheduleTabletBoundaryFeedback();
-});
-tabletInkCanvas.addEventListener('pointerup', (event) => { if (event.pointerId === tabletErasingPointerId) tabletErasingPointerId = null; });
-function finishTabletStroke(event) {
-  if (!tabletActiveStroke || (event && event.pointerId !== tabletPointerId)) return;
-  tabletActiveStroke = null;
-  tabletPointerId = null;
-  updateTabletBoundaryFeedback();
-  updateTabletShapeFeedback();
-  scheduleTabletAutoInspect();
+function redrawTabletInk() {
+  if (!tabletLayout) return;
+  tabletInkContext.clearRect(0, 0, tabletLayout.width, tabletLayout.height);
+  [...(tabletStrokesByPage[tabletPageIndex] || []), ...(tabletInk?.live() || [])].forEach((stroke) => drawTabletStroke(tabletInkContext, stroke, tabletLayout.width, tabletLayout.height));
 }
-tabletInkCanvas.addEventListener('pointerup', finishTabletStroke);
-tabletInkCanvas.addEventListener('pointercancel', finishTabletStroke);
-tabletInkCanvas.addEventListener('lostpointercapture', finishTabletStroke);
+tabletInk = InkGuard.attach(tabletInkCanvas, {
+  ready: () => Boolean(tabletLayout),
+  allow: allowPointer,
+  point: (event) => withPressure(tabletPoint(event), event),
+  // 다음 획을 쓰기 시작하면 자동 검사를 미뤄, 글자를 쓰는 도중에 OCR이 돌지 않게 합니다.
+  start: () => clearTimeout(tabletAutoInspectTimer),
+  draw(points, from) {
+    if (from === 0) return drawTabletStroke(tabletInkContext, points, tabletLayout.width, tabletLayout.height);
+    for (let index = from; index < points.length; index += 1) drawTabletSegment(points[index - 1], points[index]);
+  },
+  redraw: redrawTabletInk,
+  commit(points) {
+    if (!tabletStrokesByPage[tabletPageIndex]) tabletStrokesByPage[tabletPageIndex] = [];
+    tabletStrokesByPage[tabletPageIndex].push(points);
+    updateTabletBoundaryFeedback();
+    updateTabletShapeFeedback();
+    scheduleTabletAutoInspect();
+  },
+  erase: eraseOnTablet
+});
 
 document.querySelector('#tabletPrevPage').addEventListener('click', () => {
   if (tabletPageIndex <= 0) return;
@@ -2529,6 +2476,11 @@ document.querySelector('#penModeSelect').addEventListener('change', (event) => {
   penOnly = penSettings.mode === 'on' || (penSettings.mode === 'auto' && localStorage.getItem('ttoBakPenSeen') === '1');
   updatePenUI();
   showToast(penOnly ? '펜 전용 모드를 켰어요. 손가락·손바닥 터치로는 써지지 않아요.' : penSettings.mode === 'auto' ? '펜이 닿으면 펜 전용 모드가 자동으로 켜져요.' : '펜 전용 모드를 껐어요. 손가락으로도 쓸 수 있어요.');
+});
+document.querySelector('#palmGuardToggle').checked = InkGuard.enabled;
+document.querySelector('#palmGuardToggle').addEventListener('change', (event) => {
+  InkGuard.setEnabled(event.target.checked);
+  showToast(event.target.checked ? '손바닥 거르기를 켰어요. 손을 대고 써도 손가락·펜 글씨만 써져요.' : '손바닥 거르기를 껐어요. 먼저 닿은 터치 하나만 글씨로 써요.');
 });
 document.querySelector('#penPressureToggle').addEventListener('change', (event) => {
   penSettings.pressure = event.target.checked;

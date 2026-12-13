@@ -562,3 +562,15 @@ dialog::backdrop { background: rgb(20 28 23 / 45%); }
   body > *:not(#printStage) { display: none !important; }
   body { background: #fff !important; }
 }
+
+/* ---------- 손 터치 거르기 (2026-12-13, ink-guard.js와 함께)
+   글씨를 쓰는 동안(html.inking)에는 받친 손이 판 밖에 닿아도 화면이 밀리거나 글자가 선택되지 않게 합니다. */
+html.inking, html.inking body { overscroll-behavior: none; }
+html.inking body * { touch-action: none !important; -webkit-user-select: none !important; user-select: none !important; }
+/* 손가락·터치 화면: 판 아래 손을 받칠 여유를 두고, 판을 화면 가장자리(뒤로 가기 밀기 영역)에서 조금 띄웁니다. */
+@media (pointer: coarse) {
+  .analyze-button { margin-top: 10px; }
+  .write-card:fullscreen, .write-card.focus-mode { padding-left: max(22px, env(safe-area-inset-left)); padding-right: max(22px, env(safe-area-inset-right)); }
+  .tablet-board-wrap { padding-left: 12px; padding-right: 12px; }
+  .challenge-board-stage { padding-left: 14px; padding-right: 14px; }
+}

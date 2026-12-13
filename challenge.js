@@ -2,7 +2,7 @@
 // 도전지(A4)를 인쇄해 쓰고 스캔·사진을 올리거나, 화면 칸에 바로 써서 100점 만점으로 채점합니다. 90점 이상이면 도전 성공.
 // 점수는 연습을 돕는 참고 점수입니다(공식 평가 아님).
 // 기준: 읽힘 40 · 칸 안에 쓰기 20 · 크기와 가운데 맞춤 20 · 고른 크기 10 · 띄어쓰기와 빠짐없이 쓰기 10.
-// app.js(일반 스크립트)의 함수(recognizeImageWithProvider, characterErrorRate, showToast, escapeHTML, acceptPointer 등)를 함께 씁니다.
+// app.js(일반 스크립트)의 함수(recognizeImageWithProvider, characterErrorRate, showToast, escapeHTML, allowPointer 등)를 함께 씁니다.
 (() => {
   'use strict';
 
@@ -1102,9 +1102,6 @@
     dialog: $('#challengeBoardDialog'),
     canvas: $('#challengeBoardCanvas'),
     strokes: [],
-    active: null,
-    pointerId: null,
-    erasingId: null,
     challengeId: null,
     cols: null,
     layout: null,
@@ -1115,6 +1112,7 @@
     scrollable: false
   };
   const boardContext = board.canvas.getContext('2d');
+  let boardInk = null;
   const BOARD_MIN_CELL_PX = 42;
   const BOARD_LINE_MM = 0.8;
 
@@ -1216,7 +1214,7 @@
     boardContext.fillRect(0, 0, board.canvas.width, board.canvas.height);
     applyBoardTransform();
     paintBoard(boardContext, board.layout, board.strokes);
-    if (board.active) paintStroke(boardContext, board.active);
+    (boardInk?.live() || []).forEach((stroke) => paintStroke(boardContext, stroke));
   }
 
   function boardPoint(event) {
@@ -1231,38 +1229,19 @@
     board.strokes = strokesAfterErase(board.strokes, boardPoint(event), 3, 3);
     if (board.strokes.length !== before) drawBoard();
   }
-  board.canvas.addEventListener('pointerdown', (event) => {
-    event.preventDefault();
-    if (!board.layout || !acceptPointer(event, board.pointerId)) return;
-    try { board.canvas.setPointerCapture(event.pointerId); } catch { /* 캡처 미지원 */ }
-    if (isPenEraser(event)) {
-      board.erasingId = event.pointerId;
-      eraseOnBoard(event);
-      return;
-    }
-    board.pointerId = event.pointerId;
-    board.active = [withPressure(boardPoint(event), event)];
-    applyBoardTransform();
-    paintStroke(boardContext, board.active);
+  // 손바닥·받친 손 거르기는 ink-guard.js가 합니다(쓰기 판·칸 연습과 같은 규칙).
+  boardInk = InkGuard.attach(board.canvas, {
+    ready: () => Boolean(board.layout),
+    allow: allowPointer,
+    point: (event) => withPressure(boardPoint(event), event),
+    draw(points, from) {
+      applyBoardTransform();
+      paintStroke(boardContext, points, from === 0 ? 1 : from);
+    },
+    redraw: drawBoard,
+    commit: (points) => board.strokes.push(points),
+    erase: eraseOnBoard
   });
-  board.canvas.addEventListener('pointermove', (event) => {
-    if (event.pointerId === board.erasingId) return eraseOnBoard(event);
-    if (!board.active || event.pointerId !== board.pointerId) return;
-    event.preventDefault();
-    applyBoardTransform();
-    coalescedEvents(event).forEach((sample) => {
-      board.active.push(withPressure(boardPoint(sample), sample));
-      paintStroke(boardContext, board.active, board.active.length - 1);
-    });
-  });
-  function endBoardStroke(event) {
-    if (event.pointerId === board.erasingId) board.erasingId = null;
-    if (event.pointerId !== board.pointerId) return;
-    if (board.active?.length) board.strokes.push(board.active);
-    board.active = null;
-    board.pointerId = null;
-  }
-  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach((type) => board.canvas.addEventListener(type, endBoardStroke));
 
   // 줄이 많을 때 위아래로 넘기기(마우스 휠 · 버튼)
   board.canvas.addEventListener('wheel', (event) => {
@@ -1315,6 +1294,7 @@
   }
   $('#challengeStartBoard').addEventListener('click', openBoard);
   $('#challengeBoardClose').addEventListener('click', () => board.dialog.close());
+  board.dialog.addEventListener('close', () => boardInk.reset());
   $('#challengeBoardUndo').addEventListener('click', () => {
     board.strokes.pop();
     drawBoard();

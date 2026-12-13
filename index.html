@@ -216,11 +216,12 @@
           <p id="engineStatus" class="muted small">기기 안에서 읽어요 · 사진을 밖으로 보내지 않아요</p>
         </section>
         <section class="setting-group">
-          <h3>펜</h3>
+          <h3>펜 · 손 터치</h3>
+          <label class="switch-row"><input id="palmGuardToggle" type="checkbox" checked /><span class="switch" aria-hidden="true"></span><span><b>손바닥 거르기</b><small>손을 화면에 대고 써도 쓰는 손가락·펜만 글씨로 받아요. 휴대폰·태블릿·터치 모니터 모두 해당돼요.</small></span></label>
           <label class="field-inline" for="penModeSelect"><span><b>펜 전용 모드</b><small>펜을 쓰는 동안 손바닥·손가락 터치는 글씨로 쓰지 않아요.</small></span>
             <select id="penModeSelect"><option value="auto">자동 (펜이 닿으면 켜기)</option><option value="on">항상 켜기</option><option value="off">끄기</option></select></label>
           <label class="switch-row"><input id="penPressureToggle" type="checkbox" checked /><span class="switch" aria-hidden="true"></span><span><b>필압 사용</b><small>펜을 세게 누르면 굵게, 살살 누르면 가늘게 써져요.</small></span></label>
-          <p class="muted small">펜 뒤쪽 지우개(지원 펜)로 획을 지울 수 있어요. 웹 앱이라 기기 자체의 손바닥 인식 설정은 바꿀 수 없어서, 앱에서 직접 손바닥 입력을 걸러요.</p>
+          <p class="muted small">펜 뒤쪽 지우개(지원 펜)로 획을 지울 수 있어요. 웹 앱이라 기기 자체의 손바닥 인식 설정은 바꿀 수 없어서, 닿은 크기와 움직임을 보고 앱에서 직접 손바닥을 걸러요. 두 사람이 한 화면에 함께 쓰면 한 사람 글씨만 받으니 이때는 꺼 주세요.</p>
         </section>
         <section class="setting-group">
           <h3>사진</h3>
@@ -309,6 +310,7 @@
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" crossorigin="anonymous"></script>
     <script src="/korean-check.js" defer></script>
+    <script src="/ink-guard.js" defer></script>
     <script src="/app.js" defer></script>
     <script src="/challenge.js" defer></script>
     <script type="module" src="/paddle-runtime.js"></script>
