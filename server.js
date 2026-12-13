@@ -179,7 +179,7 @@ createServer(async (req, res) => {
       return sendJson(res, 404, { error: 'OCR worker를 찾을 수 없습니다.' });
     }
   }
-  const sampleMatch = /^\/ai-images\/(test-handwriting-0[1-5]\.png)$/.exec(pathname);
+  const sampleMatch = /^\/ai-images\/((?:test-handwriting|handwriting-multiline)-0[1-5]\.png)$/.exec(pathname);
   const publicFile = sampleMatch ? sampleMatch[0].slice(1) : publicFiles.get(pathname);
   if (!publicFile || req.method !== 'GET') return sendJson(res, 404, { error: '페이지를 찾을 수 없습니다.' });
   const filePath = join(root, publicFile);

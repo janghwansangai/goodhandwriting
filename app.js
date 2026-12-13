@@ -750,8 +750,8 @@ function drawPracticeGrid(ctx, layout, lines) {
   const { width, height, cellSize, columns, rowGap, pairHeight } = layout;
   ctx.fillStyle = '#fffefa';
   ctx.fillRect(0, 0, width, height);
-  ctx.strokeStyle = '#d6e2d6';
-  ctx.lineWidth = 1;
+  const innerLine = '#e8eee7';
+  const outerLine = '#a7bba7';
   ctx.font = `500 ${Math.max(20, Math.round(cellSize * 0.62))}px "Noto Sans KR", sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -765,7 +765,19 @@ function drawPracticeGrid(ctx, layout, lines) {
     const characters = Array.from(line);
     for (let column = 0; column < columns; column += 1) {
       const x = startX + column * cellSize;
-      [guideY, answerY].forEach((y) => ctx.strokeRect(x, y, cellSize, cellSize));
+      [guideY, answerY].forEach((y) => {
+        ctx.lineWidth = Math.max(1, cellSize * 0.018);
+        ctx.strokeStyle = innerLine;
+        ctx.beginPath();
+        ctx.moveTo(x + cellSize / 2, y);
+        ctx.lineTo(x + cellSize / 2, y + cellSize);
+        ctx.moveTo(x, y + cellSize / 2);
+        ctx.lineTo(x + cellSize, y + cellSize / 2);
+        ctx.stroke();
+        ctx.lineWidth = Math.max(1.2, cellSize * 0.035);
+        ctx.strokeStyle = outerLine;
+        ctx.strokeRect(x, y, cellSize, cellSize);
+      });
       if (characters[column]) {
         const cell = { left: x, right: x + cellSize, top: answerY, bottom: answerY + cellSize, column, lineIndex, character: characters[column] };
         tabletLayout.answerBands.push(cell);
@@ -780,7 +792,7 @@ function drawPracticeGrid(ctx, layout, lines) {
   ctx.fillStyle = '#a3ada3';
   ctx.font = '10px "Noto Sans KR", sans-serif';
   ctx.textAlign = 'right';
-  ctx.fillText('옅은 칸은 보고 쓰기 · 아래 빈 칸은 혼자 쓰기', width - 16, height - 10);
+  ctx.fillText('2×2 작은 칸 한 묶음에 한 글자 · 옅은 칸은 보고 쓰기, 아래 칸은 혼자 쓰기', width - 16, height - 10);
 }
 
 function updateTabletPageStatus() {
@@ -1198,7 +1210,7 @@ const practiceContents = {
 
 function worksheetContent(type, value) {
   if (type === 'trace') return '';
-  if (type === 'square') return `<div class="worksheet-content"><p>${value ? `연습할 내용: ${escapeHTML(value)}` : '칸 안에 글씨를 하나씩 써보세요.'}</p></div>`;
+  if (type === 'square') return `<div class="worksheet-content"><p>${value ? `연습할 내용: ${escapeHTML(value)}` : '한 묶음(2×2 작은 칸)에 글자 하나씩 써보세요.'}</p></div>`;
   return `<div class="worksheet-content"><p>${value ? `연습할 내용: ${escapeHTML(value)}` : '내가 쓰고 싶은 글을 자유롭게 써보세요.'}</p></div>`;
 }
 
@@ -1234,7 +1246,7 @@ function buildWorksheetHTML({ forPrint = false } = {}) {
     for (let index = 0; index < characters.length; index += 7) groups.push(characters.slice(index, index + 7));
     const pages = groups.map((pageCharacters, pageIndex) => {
       const pageClass = forPrint ? 'print-page weak-print-page' : 'weak-preview-page';
-      return `<div class="${pageClass}"><h3>나의 어려운 글자 연습지 <small>${pageIndex + 1} / ${groups.length}</small></h3><div class="worksheet-meta"><span>이름: __________________</span><span>날짜: ______년 ___월 ___일</span></div><p class="worksheet-instruction">분석 결과에서 다시 연습하면 좋은 글자예요. 옅은 글씨를 따라 쓴 뒤 빈 사각 칸에 써봐요.</p><div class="weak-letter-groups">${pageCharacters.map((character) => `<section class="weak-letter-section"><div class="weak-letter-heading"><span>연습 글자</span><b>${escapeHTML(character)}</b></div><div class="weak-letter-cells guide-cells">${Array.from({ length: 4 }, () => `<span class="practice-square guide-square">${escapeHTML(character)}</span>`).join('')}</div><div class="weak-letter-cells answer-cells">${Array.from({ length: 6 }, () => '<span class="practice-square"></span>').join('')}</div></section>`).join('')}</div><p class="worksheet-preview-foot">내가 연습할 글자: ${pageCharacters.map(escapeHTML).join('　')}</p></div>`;
+      return `<div class="${pageClass}"><h3>나의 어려운 글자 연습지 <small>${pageIndex + 1} / ${groups.length}</small></h3><div class="worksheet-meta"><span>이름: __________________</span><span>날짜: ______년 ___월 ___일</span></div><p class="worksheet-instruction">분석 결과에서 다시 연습하면 좋은 글자예요. 옅은 글씨를 따라 쓴 뒤 빈 사각 칸에 써봐요.</p><div class="weak-letter-groups">${pageCharacters.map((character) => `<section class="weak-letter-section"><div class="weak-letter-heading"><span>연습 글자</span><b>${escapeHTML(character)}</b></div><div class="weak-letter-cells guide-cells"><span class="practice-char-cell guide-square"><i></i><i></i><i></i><i></i><b>${escapeHTML(character)}</b></span></div><div class="weak-letter-cells answer-cells">${Array.from({ length: 4 }, () => '<span class="practice-char-cell"><i></i><i></i><i></i><i></i><b></b></span>').join('')}</div></section>`).join('')}</div><p class="worksheet-preview-foot">내가 연습할 글자: ${pageCharacters.map(escapeHTML).join('　')}</p></div>`;
     });
     if (forPrint) return pages.join('');
     return `${groups.length > 1 ? `<div class="diagnostic-preview-note">연습할 글자가 ${characters.length}개라서 A4 ${groups.length}장으로 나눠 만들어요.</div>` : ''}${pages[0]}`;
@@ -1244,23 +1256,36 @@ function buildWorksheetHTML({ forPrint = false } = {}) {
   const traceChunks = traceLines.flatMap((line) => {
     const characters = Array.from(line);
     const chunks = [];
-    for (let index = 0; index < characters.length; index += 21) chunks.push(characters.slice(index, index + 21).join(''));
+    for (let index = 0; index < characters.length; index += 16) chunks.push(characters.slice(index, index + 16).join(''));
     return chunks;
   });
-  const traceEntries = type === 'trace' ? Array.from({ length: Math.max(14, traceChunks.length) }, (_, index) => traceChunks[index % traceChunks.length]) : [];
   const title = type === 'diagnostic' ? '바른 글씨 진단 연습지' : type === 'weak' ? '나의 어려운 글자 연습지' : type === 'trace' ? '따라 쓰기 연습지' : type === 'square' ? '사각 칸 바른 글씨 공책' : '나만의 글씨 연습지';
   const attribution = type === 'trace' && selectedContent && selectedContent.author !== '연습 문장'
     ? `<p class="worksheet-source">${escapeHTML(selectedContent.author)} · 「${escapeHTML(selectedContent.label)}」 · <a href="${selectedContent.source}" target="_blank" rel="noreferrer">위키문헌 원문 ↗</a> · 저작권 보호기간 만료 작품</p>` : '';
   const createSquareRow = (line, faint = false) => {
-    const cells = Array.from(line).map((character) => character === ' '
-      ? '<span class="practice-square grid-space"></span>'
-      : `<span class="practice-square${faint ? ' guide-square' : ''}">${faint ? escapeHTML(character) : ''}</span>`).join('');
+      const cells = Array.from(line).map((character) => character === ' '
+      ? '<span class="practice-char-cell practice-space-cell"></span>'
+      : `<span class="practice-char-cell${faint ? ' guide-square' : ''}"><i></i><i></i><i></i><i></i><b>${faint ? escapeHTML(character) : ''}</b></span>`).join('');
     return `<div class="practice-square-row">${cells}</div>`;
   };
-  const traceMarkup = traceEntries.map((line) => `<div class="trace-entry">${createSquareRow(line, true)}${createSquareRow(line)}</div>`).join('');
-  const squareMarkup = type === 'square' ? Array.from({ length: 26 }, () => `<div class="practice-square-row">${Array.from({ length: 20 }, () => '<span class="practice-square"></span>').join('')}</div>`).join('') : '';
-  const instruction = type === 'weak' ? '분석 결과에서 다시 연습하면 좋은 글자예요. 옅은 글씨를 따라 쓴 뒤 빈 사각 칸에 써봐요.' : type === 'trace' ? '옅은 글씨를 사각 칸마다 따라 쓴 뒤, 아래 칸에 혼자 써봐요.' : type === 'square' ? '한 칸에 한 글자씩, 칸의 가운데에 맞춰 써봐요.' : '칸 안에 글씨를 알맞은 크기로 써봐요.';
-  return `<div class="${forPrint ? 'print-page' : ''} ${type === 'trace' ? 'trace-print-page' : type === 'square' ? 'square-print-page' : ''}"><h3>${title}</h3><div class="worksheet-meta"><span>이름: __________________</span><span>날짜: ______년 ___월 ___일</span></div><p class="worksheet-instruction">${instruction}</p>${attribution}${worksheetContent(type, value)}${type === 'trace' ? traceMarkup : type === 'square' ? `<div class="square-worksheet-grid">${squareMarkup}</div>` : Array.from({ length: rows }, () => '<div class="worksheet-row"></div>').join('')}<p class="worksheet-preview-foot">또박또박 · 한 글자씩 천천히, 읽기 쉽게 써요.</p></div>`;
+  if (type === 'trace') {
+    const rowsPerPage = 10;
+    const chunks = traceChunks.length ? traceChunks : ['따라 쓸 문장을 입력해 주세요.'];
+    const pageCount = Math.max(1, Math.ceil(chunks.length / rowsPerPage));
+    const pages = Array.from({ length: pageCount }, (_, pageIndex) => {
+      const entries = chunks.slice(pageIndex * rowsPerPage, (pageIndex + 1) * rowsPerPage);
+      while (entries.length < rowsPerPage) entries.push(chunks[(pageIndex * rowsPerPage + entries.length) % chunks.length]);
+      const pageClass = forPrint ? 'print-page trace-print-page' : 'trace-print-page';
+      const pageTitle = pageCount > 1 ? `${title} <small>${pageIndex + 1} / ${pageCount}쪽</small>` : title;
+      const markup = entries.map((line) => `<div class="trace-entry">${createSquareRow(line, true)}${createSquareRow(line)}</div>`).join('');
+      return `<div class="${pageClass}"><h3>${pageTitle}</h3><div class="worksheet-meta"><span>이름: __________________</span><span>날짜: ______년 ___월 ___일</span></div><p class="worksheet-instruction">옅은 글씨를 보고, 한 글자씩 사각 칸에 따라 쓴 뒤 아래 칸에 혼자 써봐요.</p>${attribution}<div class="trace-practice-content">${markup}</div><p class="worksheet-preview-foot">한 묶음은 한 글자예요 · 옅은 글씨를 따라 쓰고 아래 칸에 다시 써봐요.</p></div>`;
+    });
+    if (forPrint) return pages.join('');
+    return `${pageCount > 1 ? `<div class="diagnostic-preview-note">큰 글씨 칸으로 A4 ${pageCount}장을 만들어요. 현재 미리보기는 첫 장입니다.</div>` : ''}<div class="worksheet-preview trace-preview-page">${pages[0]}</div>`;
+  }
+  const squareMarkup = type === 'square' ? Array.from({ length: 13 }, () => `<div class="practice-square-row">${Array.from({ length: 10 }, () => '<span class="practice-char-cell"><i></i><i></i><i></i><i></i><b></b></span>').join('')}</div>`).join('') : '';
+  const instruction = type === 'weak' ? '분석 결과에서 다시 연습하면 좋은 글자예요. 옅은 글씨를 따라 쓴 뒤 빈 사각 칸에 써봐요.' : type === 'trace' ? '옅은 글씨를 2×2 사각 묶음마다 따라 쓴 뒤, 아래 칸에 혼자 써봐요.' : type === 'square' ? '2×2 작은 칸 한 묶음에 글자 하나씩, 가운데에 맞춰 써봐요.' : '칸 안에 글씨를 알맞은 크기로 써봐요.';
+  return `<div class="${forPrint ? 'print-page' : ''} ${type === 'square' ? 'square-print-page' : ''}"><h3>${title}</h3><div class="worksheet-meta"><span>이름: __________________</span><span>날짜: ______년 ___월 ___일</span></div><p class="worksheet-instruction">${instruction}</p>${attribution}${worksheetContent(type, value)}${type === 'square' ? `<div class="square-worksheet-grid">${squareMarkup}</div>` : Array.from({ length: rows }, () => '<div class="worksheet-row"></div>').join('')}<p class="worksheet-preview-foot">또박또박 · 한 글자씩 천천히, 읽기 쉽게 써요.</p></div>`;
 }
 
 function refreshWorksheet() {
@@ -1326,20 +1351,21 @@ document.querySelectorAll('[data-close-dialog]').forEach((button) => {
 });
 
 const sampleSentences = {
-  '01': '봄이 오면 꽃이 핍니다.',
-  '02': '학교 가는 길에 새를 보았습니다.',
-  '03': '친구와 사이좋게 지내요.',
-  '04': '우리 가족은 함께 산책을 합니다.',
-  '05': '책을 읽고 생각을 나누었습니다.'
+  '01': '봄이 오면 꽃이 핍니다. 따뜻한 햇살 아래 새싹이 자라고 알록달록 꽃이 피었습니다. 친구와 천천히 산책하며 봄바람을 느꼈습니다.',
+  '02': '아침에 책가방을 메고 학교에 갑니다. 길가에는 작은 꽃이 피어 있고 참새들이 나무 위에서 노래합니다. 친구를 만나 반갑게 인사하고 함께 교실로 걸어갑니다. 오늘은 새로운 것을 많이 배우고 싶습니다.',
+  '03': '우리 반에는 서로 다른 생각을 가진 친구들이 있습니다. 우리는 이야기를 나누고 함께 힘을 모아 문제를 해결합니다. 내가 먼저 친절하게 말하면 친구의 마음도 환해집니다. 오늘도 서로 도우며 즐겁게 지내겠습니다.',
+  '04': '주말 아침 가족과 가까운 숲길을 걸었습니다. 나뭇잎 사이로 햇빛이 반짝이고 시원한 바람이 불었습니다. 길에서 만난 이웃에게 반갑게 인사했습니다. 집에 돌아와서 재미있었던 일을 그림과 글로 기록했습니다. 다음 주말에도 다시 산책하고 싶습니다.',
+  '05': '도서관에 가면 여러 가지 책을 만날 수 있습니다. 나는 모험 이야기를 읽으며 새로운 세상을 상상합니다. 책 속 주인공은 어려운 일도 용기 있게 이겨냅니다. 읽고 난 뒤에는 기억에 남는 장면을 공책에 적습니다. 내일은 친구에게 이 책을 소개하고 싶습니다.'
 };
+const sampleFiles = Object.fromEntries(Object.keys(sampleSentences).map((id) => [id, `handwriting-multiline-${id}.png`]));
 document.querySelectorAll('.sample-card').forEach((button) => {
   button.addEventListener('click', async () => {
     const id = button.dataset.sample;
     try {
-      const response = await fetch(`/ai-images/test-handwriting-${id}.png`);
+      const response = await fetch(`/ai-images/${sampleFiles[id]}`);
       if (!response.ok) throw new Error('샘플을 불러오지 못했어요.');
       const blob = await response.blob();
-      loadImage(new File([blob], `test-handwriting-${id}.png`, { type: 'image/png' }));
+      loadImage(new File([blob], sampleFiles[id], { type: 'image/png' }));
       document.querySelector('#practicePrompt').textContent = sampleSentences[id];
       window.scrollTo({ top: 0, behavior: 'smooth' });
       showToast('테스트용 손글씨 샘플을 불러왔어요.');
@@ -1375,15 +1401,11 @@ function characterErrorRate(expected, actual) {
 }
 
 const benchmarkSamples = [
-  { id: '01', target: '봄이 오면 꽃이 핍니다.' },
-  { id: '02', target: '학교 가는 길에 새를 보았습니다.' },
-  { id: '03', target: '친구와 사이좋게 지내요.' },
-  { id: '04', target: '우리 가족은 함께 산책을 합니다.' },
-  { id: '05', target: '책을 읽고 생각을 나누었습니다.' }
+  ...Object.entries(sampleSentences).map(([id, target]) => ({ id, target }))
 ];
 
 async function sampleImageData(id) {
-  const response = await fetch(`/ai-images/test-handwriting-${id}.png`);
+  const response = await fetch(`/ai-images/${sampleFiles[id]}`);
   if (!response.ok) throw new Error(`테스트 이미지 ${id}번을 불러오지 못했어요.`);
   const blob = await response.blob();
   return new Promise((resolve, reject) => {
