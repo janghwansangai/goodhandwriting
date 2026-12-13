@@ -1,6 +1,8 @@
 import { PaddleOCR } from '@paddleocr/paddleocr-js';
 
-const MODEL_BASE = 'https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0';
+// 2026-12-13: 모델은 앱과 같은 주소(/models/)에서 받습니다. 원래 배포처(bcebos.com)는 Vary: Origin 없이 3일 캐시해서,
+// 다른 주소로 먼저 연 브라우저에서는 CORS로 막혔습니다. 파일은 scripts/fetch-models.mjs가 models/에 받아 둡니다.
+const MODEL_BASE = '/models';
 
 window.PaddleOCRBrowser = {
   async create(onProgress = () => {}) {

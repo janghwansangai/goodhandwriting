@@ -2,7 +2,9 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { handleApi } from './api-core.js';
 
+// 로컬 개발·자체 서버용. API 처리는 api-core.js(Cloudflare Worker와 공용)에 있고, 여기서는 정적 파일과 요청 제한만 맡습니다.
 const root = fileURLToPath(new URL('.', import.meta.url));
 const port = Number(process.env.PORT || 3000);
 const mimeTypes = {
@@ -11,185 +13,132 @@ const mimeTypes = {
   '.js': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
-  '.png': 'image/png'
+  '.png': 'image/png',
+  '.tar': 'application/x-tar'
+};
+const securityHeaders = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'strict-origin-when-cross-origin'
 };
 
-function sendJson(res, status, data) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+function sendJson(res, status, data, extraHeaders = {}) {
+  res.writeHead(status, { ...securityHeaders, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...extraHeaders });
   res.end(JSON.stringify(data));
 }
 
-async function readJson(req) {
+// 유료 API(Upstage·Gemini) 비용 폭주를 막는 IP별 요청 제한입니다. 서버 한 대 기준의 메모리 방식이라
+// 여러 대로 늘리면 Redis 같은 공용 저장소로 옮겨야 합니다.
+// 학교처럼 여러 학생이 공인 IP 하나를 함께 쓰면 한도를 나눠 쓰게 되므로 API_RATE_LIMIT_PER_MIN으로 조절합니다.
+const apiRateLimit = Math.max(1, Number(process.env.API_RATE_LIMIT_PER_MIN) || 60);
+const rateBuckets = new Map();
+function clientIp(req) {
+  const remote = req.socket.remoteAddress || 'unknown';
+  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',').map((part) => part.trim()).filter(Boolean);
+  // 내부망 프록시 뒤에 있을 때만 프록시가 덧붙인 맨 뒤 주소를 믿습니다. 맨 앞 값은 사용자가 조작할 수 있습니다.
+  const behindProxy = /^(::1$|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::ffff:(127|10|192\.168)\.|f[cd])/i.test(remote);
+  return behindProxy && forwarded.length ? forwarded[forwarded.length - 1] : remote;
+}
+function rateLimited(req, key, limit, windowMs) {
+  const ip = clientIp(req);
+  const now = Date.now();
+  const bucketKey = `${key}:${ip}`;
+  const bucket = rateBuckets.get(bucketKey);
+  if (!bucket || now - bucket.start >= windowMs) {
+    rateBuckets.set(bucketKey, { start: now, count: 1 });
+    return 0;
+  }
+  bucket.count += 1;
+  return bucket.count > limit ? Math.ceil((bucket.start + windowMs - now) / 1000) : 0;
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, bucket] of rateBuckets) if (now - bucket.start > 10 * 60 * 1000) rateBuckets.delete(key);
+}, 5 * 60 * 1000).unref();
+
+
+// Node 요청을 표준 Request로 바꿉니다. 본문은 읽는 도중 15MB를 넘으면 멈춰 메모리 폭주를 막습니다.
+const MAX_BODY = 15 * 1024 * 1024;
+async function toWebRequest(req) {
+  const url = new URL(req.url || '/', 'http://localhost');
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(req.headers)) if (typeof value === 'string') headers.set(name, value);
+  if (req.method === 'GET' || req.method === 'HEAD') return new Request(url, { method: req.method, headers });
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 12 * 1024 * 1024) throw new Error('이미지 크기는 10MB 이하로 올려주세요.');
+    if (size > MAX_BODY) return null;
     chunks.push(chunk);
   }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  return new Request(url, { method: req.method, headers, body: Buffer.concat(chunks) });
 }
 
-async function analyze(req, res) {
-  let payload;
-  try {
-    payload = await readJson(req);
-  } catch (error) {
-    return sendJson(res, 400, { error: error.message || '요청 형식을 확인해 주세요.' });
-  }
-
-  const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(payload.image || '');
-  if (!match) return sendJson(res, 400, { error: 'PNG, JPG, WEBP 이미지로 다시 시도해 주세요.' });
-
-  const image = Buffer.from(match[2], 'base64');
-  if (image.length > 10 * 1024 * 1024) return sendJson(res, 413, { error: '이미지 크기는 10MB 이하로 올려주세요.' });
-
-  const provider = payload.provider || 'upstage';
-  try {
-    if (provider === 'upstage') {
-      if (!process.env.UPSTAGE_API_KEY) return sendJson(res, 503, { error: 'Upstage API 키가 연결되지 않았어요. 기기 OCR이나 PaddleOCR를 선택해 주세요.' });
-      const form = new FormData();
-      form.append('model', 'ocr');
-      form.append('document', new Blob([image], { type: match[1] }), `handwriting.${match[1].split('/')[1]}`);
-      const response = await fetch('https://api.upstage.ai/v1/document-digitization', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${process.env.UPSTAGE_API_KEY}` },
-        body: form,
-        signal: AbortSignal.timeout(60000)
-      });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) return sendJson(res, response.status === 429 ? 429 : 502, { error: result.error?.message || result.message || 'Upstage OCR 요청에 실패했습니다.' });
-      const page = result.pages?.[0] || {};
-      const words = (page.words || []).map((word) => ({ text: word.text || '', confidence: Number.isFinite(word.confidence) ? word.confidence : null }));
-      return sendJson(res, 200, {
-        text: result.text || page.text || '',
-        confidence: Number.isFinite(result.confidence) ? result.confidence : page.confidence ?? null,
-        words,
-        source: 'upstage-ocr'
-      });
-    }
-    if (provider !== 'gemini') return sendJson(res, 400, { error: '지원하지 않는 API 제공자입니다.' });
-    if (!process.env.GEMINI_API_KEY) return sendJson(res, 503, { error: 'Gemini API가 아직 연결되지 않았어요. 기기 OCR을 사용하거나 서버 설정에 API를 추가해 주세요.' });
-    const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
-      body: JSON.stringify({
-        contents: [{ parts: [
-          { text: 'Read the Korean handwriting in this image. Return only JSON: {"text":"recognized full text","confidence":0.0,"words":[{"text":"word","confidence":0.0}],"spelling":"brief Korean spelling feedback, or no obvious issue"}. Confidence must be an honest estimate from 0 to 1, not a handwriting quality score. Do not invent unreadable text; use an empty string when uncertain.' },
-          { inline_data: { mime_type: match[1], data: match[2] } }
-        ] }],
-        generationConfig: { responseMimeType: 'application/json', temperature: 0.1 }
-      }),
-      signal: AbortSignal.timeout(60000)
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) return sendJson(res, response.status === 429 ? 429 : 502, { error: data.error?.message || 'Gemini 분석 요청에 실패했습니다.' });
-    const raw = data.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('') || '{}';
-    const parsed = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, ''));
-    return sendJson(res, 200, {
-      text: String(parsed.text || ''),
-      confidence: Number.isFinite(parsed.confidence) ? Math.max(0, Math.min(1, parsed.confidence)) : null,
-      words: Array.isArray(parsed.words) ? parsed.words.map((word) => ({ text: String(word.text || ''), confidence: Number.isFinite(word.confidence) ? Math.max(0, Math.min(1, word.confidence)) : null })) : [],
-      spelling: String(parsed.spelling || ''),
-      source: 'gemini-api'
-    });
-  } catch (error) {
-    const timeout = error.name === 'TimeoutError' || error.name === 'AbortError';
-    return sendJson(res, timeout ? 504 : 502, {
-      error: timeout ? '분석 시간이 길어지고 있어요. 잠시 뒤 다시 시도해 주세요.' : '분석 서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.'
-    });
-  }
+async function sendResponse(res, response) {
+  res.writeHead(response.status, Object.fromEntries(response.headers));
+  res.end(Buffer.from(await response.arrayBuffer()));
 }
 
-async function proofread(req, res) {
-  if (!process.env.UPSTAGE_API_KEY) return sendJson(res, 503, { error: 'Solar 맞춤법 교정은 Upstage API 키가 연결될 때 사용할 수 있어요.' });
-  let payload;
-  try {
-    payload = await readJson(req);
-  } catch (error) {
-    return sendJson(res, 400, { error: error.message || '요청 형식을 확인해 주세요.' });
-  }
-  const text = String(payload.text || '').trim();
-  if (!text) return sendJson(res, 400, { error: '먼저 OCR로 글자를 추출해 주세요.' });
-  if (text.length > 8000) return sendJson(res, 413, { error: '한 번에 교정할 글은 8,000자 이하여야 해요.' });
+const paddleAssetsDir = join(root, 'node_modules/@paddleocr/paddleocr-js/dist/assets');
 
+async function handleRequest(req, res) {
+  // Host 헤더가 비었거나 이상해도 서버가 멈추지 않도록 고정 기준 주소로 경로만 읽습니다.
+  let pathname;
   try {
-    const response = await fetch('https://api.upstage.ai/v1/chat/completions', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${process.env.UPSTAGE_API_KEY}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: 'solar-pro-4',
-        messages: [
-          { role: 'system', content: '당신은 한국어 맞춤법과 띄어쓰기 교정 도우미입니다. 이미지 분석이나 OCR을 하지 말고, 사용자에게서 받은 OCR 추출 텍스트만 교정하세요. 뜻과 말투를 바꾸지 말고 맞춤법·띄어쓰기·명백한 OCR 문맥 오류만 최소 수정하세요. 불확실한 고유명사나 문장은 임의로 바꾸지 마세요. JSON만 반환하세요: {"corrected":"교정 문장","changes":["바꾼 부분과 이유"],"note":"간단한 안내"}. 교정할 사항이 없으면 원문을 그대로 corrected에 넣고 changes는 빈 배열로 반환하세요.' },
-          { role: 'user', content: `OCR이 추출한 문장입니다. 맞춤법과 띄어쓰기만 확인해 주세요.\n\n${text}` }
-        ],
-        response_format: { type: 'json_object' },
-        temperature: 0.1,
-        max_tokens: 1200
-      }),
-      signal: AbortSignal.timeout(45000)
-    });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) return sendJson(res, response.status === 429 ? 429 : 502, { error: result.error?.message || 'Solar 맞춤법 교정 요청에 실패했어요.' });
-    const raw = result.choices?.[0]?.message?.content || '{}';
-    const parsed = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, ''));
-    return sendJson(res, 200, {
-      original: text,
-      corrected: String(parsed.corrected || text),
-      changes: Array.isArray(parsed.changes) ? parsed.changes.map((item) => String(item)) : [],
-      note: String(parsed.note || 'AI 교정 제안이므로 원문과 함께 확인해 주세요.'),
-      source: 'upstage-solar-proofread'
-    });
-  } catch (error) {
-    const timeout = error.name === 'TimeoutError' || error.name === 'AbortError';
-    return sendJson(res, timeout ? 504 : 502, { error: timeout ? '교정 시간이 길어지고 있어요. 다시 시도해 주세요.' : '맞춤법 교정 서버에 연결하지 못했어요.' });
+    pathname = new URL(req.url || '/', 'http://localhost').pathname;
+  } catch {
+    return sendJson(res, 400, { error: '잘못된 주소입니다.' });
   }
-}
-
-createServer(async (req, res) => {
-  const pathname = new URL(req.url, `http://${req.headers.host}`).pathname;
-  if (req.method === 'GET' && pathname === '/api/providers') {
-    return sendJson(res, 200, {
-      providers: [
-        { id: 'local', name: '기기 OCR', available: true, kind: 'local' },
-        { id: 'paddle', name: 'PaddleOCR 한국어 모델', available: true, kind: 'local' },
-        { id: 'upstage', name: 'Solar API · Upstage OCR', available: Boolean(process.env.UPSTAGE_API_KEY), kind: 'api' },
-        { id: 'gemini', name: 'Gemini API', available: Boolean(process.env.GEMINI_API_KEY), kind: 'api' }
-      ],
-      proofreadAvailable: Boolean(process.env.UPSTAGE_API_KEY),
-      customProviderSetup: '환경변수 기반 서버 연결을 추가하면 이 목록에 제공자가 표시됩니다.'
-    });
+  if (pathname.startsWith('/api/')) {
+    const request = await toWebRequest(req);
+    if (!request) return sendJson(res, 413, { error: '이미지 크기는 10MB 이하로 올려주세요.' });
+    const env = process.env;
+    return sendResponse(res, await handleApi(request, env, (key) => rateLimited(req, key, apiRateLimit, 60 * 1000)));
   }
-  if (req.method === 'POST' && pathname === '/api/proofread') return proofread(req, res);
-  if (req.method === 'POST' && pathname === '/api/analyze') return analyze(req, res);
 
   const publicFiles = new Map([
     ['/', 'index.html'],
     ['/index.html', 'index.html'],
     ['/styles.css', 'styles.css'],
+    ['/worksheet.css', 'worksheet.css'],
+    ['/korean-check.js', 'korean-check.js'],
     ['/app.js', 'app.js'],
-    ['/paddle-runtime.js', 'paddle-runtime.js'],
-    ['/__preview-bridge.js', '__preview-bridge.js']
+    ['/challenge.js', 'challenge.js'],
+    ['/paddle-runtime.js', 'paddle-runtime.js']
   ]);
-  if (pathname === '/assets/worker-entry-C9UNuyOJ.js' && req.method === 'GET') {
+  // PaddleOCR worker 파일 이름의 해시는 패키지 버전마다 바뀔 수 있어 패턴으로 받습니다. (패턴이라 경로 이탈 불가)
+  const workerMatch = /^\/assets\/(worker-entry-[A-Za-z0-9_-]+\.js)$/.exec(pathname);
+  if (workerMatch && req.method === 'GET') {
     try {
-      const worker = await readFile(join(root, 'node_modules/@paddleocr/paddleocr-js/dist/assets/worker-entry-C9UNuyOJ.js'));
-      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
+      const worker = await readFile(join(paddleAssetsDir, workerMatch[1]));
+      res.writeHead(200, { ...securityHeaders, 'Content-Type': 'text/javascript; charset=utf-8' });
       return res.end(worker);
     } catch {
-      return sendJson(res, 404, { error: 'OCR worker를 찾을 수 없습니다.' });
+      return sendJson(res, 404, { error: 'OCR worker를 찾을 수 없습니다. npm install을 먼저 실행해 주세요.' });
     }
   }
   const sampleMatch = /^\/ai-images\/((?:test-handwriting|handwriting-multiline)-0[1-5]\.png)$/.exec(pathname);
-  const publicFile = sampleMatch ? sampleMatch[0].slice(1) : publicFiles.get(pathname);
+  // PaddleOCR 모델(scripts/fetch-models.mjs로 받은 두 파일만). 파일 이름을 고정 목록으로 받아 경로 이탈이 없습니다.
+  const modelMatch = /^\/models\/(PP-OCRv5_mobile_det_onnx_infer|korean_PP-OCRv5_mobile_rec_onnx_infer)\.tar$/.exec(pathname);
+  const publicFile = sampleMatch || modelMatch ? pathname.slice(1) : publicFiles.get(pathname);
   if (!publicFile || req.method !== 'GET') return sendJson(res, 404, { error: '페이지를 찾을 수 없습니다.' });
   const filePath = join(root, publicFile);
   try {
     const body = await readFile(filePath);
-    res.writeHead(200, { 'Content-Type': mimeTypes[extname(filePath)] || 'application/octet-stream' });
+    // 앱 파일을 고친 뒤 브라우저가 옛 파일을 계속 쓰지 않도록, 매번 바뀌었는지 확인하게 합니다(바뀌지 않았으면 캐시 사용).
+    res.writeHead(200, { ...securityHeaders, 'Content-Type': mimeTypes[extname(filePath)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
     res.end(body);
   } catch {
     sendJson(res, 404, { error: '페이지를 찾을 수 없습니다.' });
   }
+}
+
+createServer((req, res) => {
+  handleRequest(req, res).catch((error) => {
+    // 예상하지 못한 오류도 프로세스를 죽이지 않고 500으로 응답합니다. 스택은 서버 로그에만 남깁니다.
+    console.error('request failed:', error);
+    if (!res.headersSent) sendJson(res, 500, { error: '서버에서 문제가 생겼어요. 잠시 뒤 다시 시도해 주세요.' });
+    else res.end();
+  });
 }).listen(port, '0.0.0.0', () => {
   console.log(`글씨별 server listening on ${port}`);
 });

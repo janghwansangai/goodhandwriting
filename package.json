@@ -4,13 +4,19 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node --env-file-if-exists=.env server.js",
-    "start": "node --env-file-if-exists=.env server.js"
+    "dev": "node scripts/fetch-models.mjs && node --env-file-if-exists=.env server.js",
+    "start": "node scripts/fetch-models.mjs && node --env-file-if-exists=.env server.js",
+    "build:cf": "node scripts/fetch-models.mjs && node scripts/build-cloudflare.mjs",
+    "cf:dev": "npm run build:cf && wrangler dev --port 8787",
+    "deploy": "npm run build:cf && wrangler deploy",
+    "models": "node scripts/fetch-models.mjs"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
     "@paddleocr/paddleocr-js": "^0.4.2"
   },
   "devDependencies": {
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "wrangler": "^4.173.1"
   }
 }

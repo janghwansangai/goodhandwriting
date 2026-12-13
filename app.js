@@ -41,13 +41,122 @@ let tabletAutoInspectTimer = null;
 let tabletInspectBusy = false;
 let tabletBoundaryFrame = 0;
 let tabletSessionId = '';
-let analysisHistory = JSON.parse(localStorage.getItem('ttoBakReports') || '[]');
+let drawingPointerId = null;
+let tabletPointerId = null;
+let penSeenAt = 0;
+let analysisRunId = 0;
+
+function loadHistory() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem('ttoBakReports') || '[]');
+    return Array.isArray(parsed) ? parsed.filter((item) => item && typeof item === 'object') : [];
+  } catch {
+    // 손상된 기록 때문에 앱 전체가 멈추지 않도록 빈 기록으로 시작합니다.
+    return [];
+  }
+}
+
+function persistHistory() {
+  try {
+    localStorage.setItem('ttoBakReports', JSON.stringify(analysisHistory));
+    return true;
+  } catch {
+    // 저장 공간이 부족하면 오래된 태블릿 미리보기 이미지부터 빼고 다시 저장합니다.
+    analysisHistory = analysisHistory.map((item, index) => (index > 4 && item.writingImage ? { ...item, writingImage: '' } : item));
+    try {
+      localStorage.setItem('ttoBakReports', JSON.stringify(analysisHistory));
+      showToast('기록을 저장했어요. 오래된 미리보기 이미지는 용량을 위해 제외했어요.');
+      return true;
+    } catch {
+      showToast('기기 저장 공간이 부족해 보고서 기록을 저장하지 못했어요.');
+      return false;
+    }
+  }
+}
+
+// ---------- 펜 전용 기능 ----------
+// 웹 앱은 기기(iPad·갤럭시 탭 등)의 손바닥 인식 설정을 직접 켤 수 없습니다. 그래서 펜이 감지되면
+// 앱 안에서 '펜 전용 모드'를 켜 손가락·손바닥 터치를 글씨로 쓰지 않고, 필압·펜 지우개·고해상도 입력을 씁니다.
+const penSettings = {
+  mode: ['auto', 'on', 'off'].includes(localStorage.getItem('ttoBakPenMode')) ? localStorage.getItem('ttoBakPenMode') : 'auto',
+  pressure: localStorage.getItem('ttoBakPenPressure') !== 'off'
+};
+let penOnly = penSettings.mode === 'on' || (penSettings.mode === 'auto' && localStorage.getItem('ttoBakPenSeen') === '1');
+let rejectedTouchHintAt = 0;
+
+function updatePenUI() {
+  document.querySelector('#penModeBadge')?.classList.toggle('hidden', !penOnly);
+  const select = document.querySelector('#penModeSelect');
+  if (select) select.value = penSettings.mode;
+  const pressure = document.querySelector('#penPressureToggle');
+  if (pressure) pressure.checked = penSettings.pressure;
+}
+
+// 펜이 화면에 닿거나 화면 위에 떠 있기만 해도(호버 지원 기기) 펜 전용 모드를 켭니다.
+function notePen(event) {
+  if (event.pointerType !== 'pen') return;
+  penSeenAt = Date.now();
+  if (penSettings.mode === 'auto' && !penOnly) {
+    penOnly = true;
+    localStorage.setItem('ttoBakPenSeen', '1');
+    updatePenUI();
+    showToast('펜이 감지되어 펜 전용 모드를 켰어요. 손바닥이 닿아도 글씨가 써지지 않아요.');
+  }
+}
+['pointerover', 'pointerdown', 'pointermove'].forEach((type) => document.addEventListener(type, notePen, { capture: true, passive: true }));
+
+// 손바닥은 닿는 면적이 넓습니다. 접촉 크기를 알려 주는 기기에서는 넓은 터치를 무시합니다.
+function looksLikePalm(event) {
+  return event.pointerType === 'touch' && (Number(event.width) > 42 || Number(event.height) > 42);
+}
+
+function isPenEraser(event) {
+  return event.pointerType === 'pen' && (event.button === 5 || (event.buttons & 32) === 32);
+}
+
+// 펜을 쓰는 중에는 손바닥(touch) 입력을 무시하고, 동시에 두 번째 손가락이 닿아도 획이 섞이지 않게 합니다.
+function acceptPointer(event, activeId) {
+  if (event.pointerType === 'mouse' && event.button !== 0) return false;
+  notePen(event);
+  if (event.pointerType === 'touch') {
+    if (penOnly) {
+      if (Date.now() - rejectedTouchHintAt > 8000 && Date.now() - penSeenAt > 2500) {
+        rejectedTouchHintAt = Date.now();
+        showToast('펜 전용 모드라 손가락으로는 써지지 않아요. 위쪽 ‘펜 모드’를 눌러 끌 수 있어요.');
+      }
+      return false;
+    }
+    if (Date.now() - penSeenAt < 4000 || looksLikePalm(event)) return false;
+  }
+  return activeId === null || activeId === event.pointerId;
+}
+
+// 필압: 펜을 세게 누르면 굵게, 살살 누르면 가늘게. 점에 p(0~1)가 있으면 그 값을 씁니다.
+function withPressure(point, event) {
+  if (event.pointerType === 'pen' && penSettings.pressure && event.pressure > 0) point.p = Math.round(event.pressure * 100) / 100;
+  return point;
+}
+function strokeWidth(base, point) {
+  return Number.isFinite(point?.p) ? base * (0.45 + point.p * 1.1) : base;
+}
+// 펜은 1초에 수백 번 위치를 보내는데 브라우저가 묶어서 전달합니다. 묶인 위치까지 모두 써야 획이 매끄럽습니다.
+function coalescedEvents(event) {
+  const list = typeof event.getCoalescedEvents === 'function' ? event.getCoalescedEvents() : [];
+  return list.length ? list : [event];
+}
+// 펜 지우개(뒤쪽 버튼)로 지나간 자리의 획을 통째로 지웁니다. 좌표는 0~1로 정규화된 값입니다.
+function strokesAfterErase(strokeList, point, radiusX, radiusY) {
+  return strokeList.filter((stroke) => !stroke.some((p) => ((p.x - point.x) / radiusX) ** 2 + ((p.y - point.y) / radiusY) ** 2 <= 1));
+}
+
+let analysisHistory = loadHistory();
 const hangulInitials = [...'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ'];
 const hangulVowels = [...'ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ'];
 const diagnosticsText = hangulInitials.map((initial) => initial).join('');
 
 function resizeCanvas(preserve = true) {
   const rect = wrap.getBoundingClientRect();
+  if (rect.width < 2 || rect.height < 2) return;
   const ratio = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = Math.round(rect.width * ratio);
   canvas.height = Math.round(rect.height * ratio);
@@ -66,6 +175,36 @@ function resizeCanvas(preserve = true) {
 function updatePlaceholder() {
   placeholder.classList.toggle('is-hidden', hasInk || Boolean(uploadedImage));
   document.querySelector('#undoButton').disabled = strokes.length === 0 || Boolean(uploadedImage);
+  document.querySelector('#saveCanvasImage').disabled = !hasInk || Boolean(uploadedImage);
+}
+
+async function downloadDataURL(dataURL, filename) {
+  const blob = await (await fetch(dataURL)).blob();
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1500);
+}
+
+// 보고서에 넣을 작은 미리보기 이미지를 만듭니다. 기기 저장 공간을 아끼려고 JPEG로 줄입니다.
+async function makeThumbnail(source, maxSide = 360) {
+  try {
+    const image = await imageFromDataURL(source);
+    const scale = Math.min(1, maxSide / Math.max(image.naturalWidth, image.naturalHeight));
+    const output = document.createElement('canvas');
+    output.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    output.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const ctx = output.getContext('2d');
+    ctx.fillStyle = '#fffefa';
+    ctx.fillRect(0, 0, output.width, output.height);
+    ctx.drawImage(image, 0, 0, output.width, output.height);
+    return output.toDataURL('image/jpeg', 0.6);
+  } catch {
+    return '';
+  }
 }
 
 function position(event) {
@@ -76,37 +215,67 @@ function position(event) {
 function drawStroke(points) {
   if (!points.length) return;
   const rect = canvas.getBoundingClientRect();
+  if (points.some((point) => Number.isFinite(point.p))) {
+    for (let index = 1; index < points.length; index += 1) drawCanvasSegment(points[index - 1], points[index], rect);
+    if (points.length === 1) drawCanvasSegment(points[0], { ...points[0], x: points[0].x + 0.0005 }, rect);
+    return;
+  }
+  context.lineWidth = 3.2;
   context.beginPath();
   context.moveTo(points[0].x * rect.width, points[0].y * rect.height);
   for (let index = 1; index < points.length; index += 1) context.lineTo(points[index].x * rect.width, points[index].y * rect.height);
   if (points.length === 1) context.lineTo(points[0].x * rect.width + 0.1, points[0].y * rect.height + 0.1);
   context.stroke();
 }
-
-canvas.addEventListener('pointerdown', (event) => {
-  if (uploadedImage) removeUploadedImage();
-  event.preventDefault();
-  canvas.setPointerCapture(event.pointerId);
-  isDrawing = true;
-  activeStroke = [position(event)];
-  hasInk = true;
-  updatePlaceholder();
-});
-canvas.addEventListener('pointermove', (event) => {
-  if (!isDrawing) return;
-  event.preventDefault();
-  const point = position(event);
-  activeStroke.push(point);
+function drawCanvasSegment(previous, point, rect = canvas.getBoundingClientRect()) {
+  context.lineWidth = strokeWidth(3.2, point);
   context.beginPath();
-  const previous = activeStroke[activeStroke.length - 2];
-  const rect = canvas.getBoundingClientRect();
   context.moveTo(previous.x * rect.width, previous.y * rect.height);
   context.lineTo(point.x * rect.width, point.y * rect.height);
   context.stroke();
+}
+let erasingPointerId = null;
+
+canvas.addEventListener('pointerdown', (event) => {
+  event.preventDefault();
+  if (!acceptPointer(event, drawingPointerId)) return;
+  if (isPenEraser(event)) {
+    erasingPointerId = event.pointerId;
+    try { canvas.setPointerCapture(event.pointerId); } catch { /* 무시 */ }
+    eraseOnCanvas(event);
+    return;
+  }
+  if (uploadedImage) removeUploadedImage();
+  drawingPointerId = event.pointerId;
+  try { canvas.setPointerCapture(event.pointerId); } catch { /* 캡처를 지원하지 않아도 필기는 계속합니다. */ }
+  isDrawing = true;
+  activeStroke = [withPressure(position(event), event)];
+  hasInk = true;
+  updatePlaceholder();
 });
-function finishStroke() {
-  if (!isDrawing) return;
+function eraseOnCanvas(event) {
+  const rect = canvas.getBoundingClientRect();
+  const before = strokes.length;
+  strokes = strokesAfterErase(strokes, position(event), 14 / rect.width, 14 / rect.height);
+  if (strokes.length !== before) redrawStrokes();
+}
+canvas.addEventListener('pointermove', (event) => {
+  if (event.pointerId === erasingPointerId) return eraseOnCanvas(event);
+  if (!isDrawing || event.pointerId !== drawingPointerId) return;
+  event.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  coalescedEvents(event).forEach((sample) => {
+    const point = withPressure(position(sample), sample);
+    const previous = activeStroke[activeStroke.length - 1];
+    activeStroke.push(point);
+    drawCanvasSegment(previous, point, rect);
+  });
+});
+canvas.addEventListener('pointerup', (event) => { if (event.pointerId === erasingPointerId) erasingPointerId = null; });
+function finishStroke(event) {
+  if (!isDrawing || (event && event.pointerId !== drawingPointerId)) return;
   isDrawing = false;
+  drawingPointerId = null;
   strokes.push(activeStroke);
   redoStack = [];
   activeStroke = [];
@@ -138,6 +307,16 @@ document.querySelector('#undoButton').addEventListener('click', () => {
   if (!strokes.length) return;
   redoStack.push(strokes.pop());
   redrawStrokes();
+});
+document.querySelector('#saveCanvasImage').addEventListener('click', async () => {
+  const image = hasInk && !uploadedImage ? getCanvasImage() : null;
+  if (!image) return showToast('먼저 저장할 글씨를 써주세요.');
+  try {
+    await downloadDataURL(image, `또박또박-손글씨-${new Date().toISOString().slice(0, 10)}.png`);
+    showToast('쓴 글씨를 이미지로 저장했어요.');
+  } catch {
+    showToast('이미지를 저장하지 못했어요. 다시 시도해 주세요.');
+  }
 });
 
 function updateFullscreenButton() {
@@ -199,6 +378,7 @@ function loadImage(file) {
       output.getContext('2d').drawImage(image, 0, 0, output.width, output.height);
       uploadedImage = output.toDataURL('image/jpeg', 0.88);
       uploadedPhoto.src = uploadedImage;
+      resetEnhancedPreview();
       photoPreview.classList.remove('hidden');
       context.clearRect(0, 0, canvas.width, canvas.height);
       strokes = [];
@@ -218,9 +398,42 @@ photoInput.addEventListener('change', (event) => {
 function removeUploadedImage() {
   uploadedImage = null;
   photoPreview.classList.add('hidden');
+  resetEnhancedPreview();
   updatePlaceholder();
 }
 document.querySelector('#removePhoto').addEventListener('click', removeUploadedImage);
+
+// 원본 사진과 OCR에 실제로 들어가는 보정본(자르기·칸선 지우기·대비)을 번갈아 보여줍니다.
+const enhancedToggle = document.querySelector('#toggleEnhancedPreview');
+function resetEnhancedPreview() {
+  enhancedToggle.setAttribute('aria-pressed', 'false');
+  enhancedToggle.textContent = '보정본 보기';
+  enhancedToggle.disabled = false;
+}
+enhancedToggle.addEventListener('click', async () => {
+  if (!uploadedImage) return;
+  if (enhancedToggle.getAttribute('aria-pressed') === 'true') {
+    uploadedPhoto.src = uploadedImage;
+    resetEnhancedPreview();
+    return;
+  }
+  if (!document.querySelector('#autoCropToggle').checked) return showToast('‘사진 자동 보정’을 켜면 보정본을 볼 수 있어요.');
+  enhancedToggle.disabled = true;
+  enhancedToggle.textContent = '보정 중…';
+  try {
+    const source = uploadedImage;
+    const prepared = await prepareOcrImage(source);
+    if (source !== uploadedImage) return;
+    uploadedPhoto.src = prepared.toDataURL('image/jpeg', 0.9);
+    enhancedToggle.setAttribute('aria-pressed', 'true');
+    enhancedToggle.textContent = '원본 보기';
+  } catch {
+    showToast('보정본을 만들지 못했어요.');
+    enhancedToggle.textContent = '보정본 보기';
+  } finally {
+    enhancedToggle.disabled = false;
+  }
+});
 
 function getCanvasImage() {
   if (uploadedImage) return uploadedImage;
@@ -252,8 +465,11 @@ function findHandwritingCrop(imageData, width, height) {
   let maxX = 0;
   let minY = height;
   let maxY = 0;
-  const startAt = Math.floor(height * 0.12);
-  const endAt = Math.floor(height * 0.92);
+  // 세로 A4 사진은 인쇄된 제목(위)과 바닥글(아래)을 피하려고 위 12%·아래 8%를 건너뜁니다.
+  // 가로 이미지(태블릿 연습 저장본 등)는 첫 줄이 맨 위에 붙어 있어 전체 높이를 봅니다.
+  const portraitPage = height > width * 1.15;
+  const startAt = portraitPage ? Math.floor(height * 0.12) : 0;
+  const endAt = portraitPage ? Math.floor(height * 0.92) : height;
   for (let y = startAt; y < endAt; y += 1) {
     let count = 0;
     for (let x = 0; x < width; x += 2) {
@@ -291,7 +507,8 @@ function findHandwritingCrop(imageData, width, height) {
   return { x, y, width: right - x, height: bottom - y };
 }
 
-async function prepareOcrImage(source) {
+// options.photoCrop=false: 태블릿 필기처럼 이미 깨끗한 이미지는 A4 사진용 자르기(위 12%·아래 8% 제외)를 건너뜁니다.
+async function prepareOcrImage(source, options = {}) {
   const image = await imageFromDataURL(source);
   const limit = 1500;
   const scale = Math.min(1, limit / Math.max(image.naturalWidth, image.naturalHeight));
@@ -306,7 +523,7 @@ async function prepareOcrImage(source) {
 
   let sourceCanvas = original;
   try {
-    const bounds = findHandwritingCrop(originalContext.getImageData(0, 0, original.width, original.height), original.width, original.height);
+    const bounds = options.photoCrop === false ? null : findHandwritingCrop(originalContext.getImageData(0, 0, original.width, original.height), original.width, original.height);
     if (bounds) {
       sourceCanvas = document.createElement('canvas');
       sourceCanvas.width = bounds.width;
@@ -325,8 +542,18 @@ async function prepareOcrImage(source) {
   preparedContext.drawImage(sourceCanvas, 0, 0, prepared.width, prepared.height);
   const frame = preparedContext.getImageData(0, 0, prepared.width, prepared.height);
   const histogram = new Uint32Array(256);
-  for (let index = 0; index < frame.data.length; index += 4) {
-    const gray = Math.round(frame.data[index] * 0.299 + frame.data[index + 1] * 0.587 + frame.data[index + 2] * 0.114);
+  const grays = new Uint8ClampedArray(prepared.width * prepared.height);
+  const removeGuides = options.removeGuides !== false;
+  for (let index = 0, pixel = 0; index < frame.data.length; index += 4, pixel += 1) {
+    const red = frame.data[index];
+    const green = frame.data[index + 1];
+    const blue = frame.data[index + 2];
+    let gray = Math.round(red * 0.299 + green * 0.587 + blue * 0.114);
+    // 연습지의 초록 칸선·파랑/빨강 줄·옅은 안내 글자는 '밝고 색이 있는' 픽셀이라 종이색으로 지웁니다.
+    // 2026-12-13 실측(여러 줄 샘플 5장, PaddleOCR 평균 글자 오류): 지우지 않음 8.8% · 이 값(밝기≥115, 채도≥16) 8.0% ·
+    // 밝기≥120·채도≥10 21.6%(샘플 05의 청회색 잉크까지 지워짐). 기준을 낮추면 파랑 펜 글씨가 사라질 수 있습니다.
+    if (removeGuides && gray >= 115 && Math.max(red, green, blue) - Math.min(red, green, blue) >= 16) gray = 255;
+    grays[pixel] = gray;
     histogram[gray] += 1;
   }
   const total = prepared.width * prepared.height;
@@ -339,11 +566,17 @@ async function prepareOcrImage(source) {
     }
     return 255;
   };
-  const low = Math.max(35, percentile(0.06));
+  // 주의: 검은점(하위 6%)이 종이 밝기 안에 잡혀 보정본 배경이 회색으로 거칠게 보이지만, 획을 굵고 진하게 만들어
+  // PaddleOCR 인식에는 오히려 유리했습니다. 2026-12-13 실측(여러 줄 샘플 5장): 이 방식 평균 9% vs
+  // '종이=흰색' 방식(검은점 0.5%·흰점 50%) 11%. 바꾸려면 같은 샘플로 다시 비교하세요.
+  let low = Math.max(35, percentile(0.06));
   const high = Math.min(250, percentile(0.96));
+  // 2026-12-13 수정: 화면 필기·도전 채점처럼 흰 바탕에 글씨가 6%도 안 되는 깨끗한 이미지는 검은점·흰점이 모두 종이색(255)이라
+  // 이미지 전체가 한 색으로 칠해져 OCR이 아무것도 읽지 못했습니다. 이때만 검은점을 종이보다 120 어둡게 둡니다(사진은 그대로).
+  if (high - low < 20) low = Math.max(0, high - 120);
   const range = Math.max(80, high - low);
-  for (let index = 0; index < frame.data.length; index += 4) {
-    const gray = frame.data[index] * 0.299 + frame.data[index + 1] * 0.587 + frame.data[index + 2] * 0.114;
+  for (let index = 0, pixel = 0; index < frame.data.length; index += 4, pixel += 1) {
+    const gray = grays[pixel];
     const adjusted = Math.round(Math.max(0, Math.min(255, ((gray - low) / range) * 255)));
     frame.data[index] = adjusted;
     frame.data[index + 1] = adjusted;
@@ -364,41 +597,220 @@ function keepKoreanOcrText(value) {
 
 function setLoading(loading) {
   analyzeButton.disabled = loading;
-  analyzeButton.querySelector('.analyze-text').textContent = loading ? '글씨 읽는 중…' : '글씨 분석하기';
+  analyzeButton.querySelector('.analyze-text').textContent = loading ? '글씨 읽는 중…' : '검사하기';
 }
 function confidencePercent(value) {
   if (!Number.isFinite(value)) return null;
   return Math.round(Math.max(0, Math.min(1, value)) * 100);
 }
+// ---------- 빨간 펜 교정 ----------
+// 쓴 문장(읽힌 글)과 바른 문장을 글자 단위로 맞춰 보고, 다른 곳만 선생님 빨간 펜처럼 표시합니다.
+// 바른 문장: 따라 쓸 문장이 있으면 그 문장, 없으면 규칙 기반 맞춤법·띄어쓰기 점검이 고친 문장.
+function alignCharacters(written, correct) {
+  const rows = written.length + 1;
+  const columns = correct.length + 1;
+  const table = Array.from({ length: rows }, () => new Uint16Array(columns));
+  for (let i = 0; i < rows; i += 1) table[i][0] = i;
+  for (let j = 0; j < columns; j += 1) table[0][j] = j;
+  // 빈칸과 글자를 서로 바꾸는 것은 비싸게 매겨, 띄어쓰기 실수는 '띄어 써요/붙여 써요'로 따로 보이게 합니다.
+  const substitution = (a, b) => (a === b ? 0 : (a === ' ') !== (b === ' ') ? 3 : 1);
+  for (let i = 1; i < rows; i += 1) {
+    for (let j = 1; j < columns; j += 1) {
+      table[i][j] = Math.min(table[i - 1][j] + 1, table[i][j - 1] + 1, table[i - 1][j - 1] + substitution(written[i - 1], correct[j - 1]));
+    }
+  }
+  const operations = [];
+  let i = written.length;
+  let j = correct.length;
+  while (i > 0 || j > 0) {
+    if (i > 0 && j > 0 && table[i][j] === table[i - 1][j - 1] + substitution(written[i - 1], correct[j - 1])) {
+      operations.push({ type: written[i - 1] === correct[j - 1] ? 'same' : 'change', written: written[i - 1], correct: correct[j - 1] });
+      i -= 1; j -= 1;
+    } else if (i > 0 && table[i][j] === table[i - 1][j] + 1) {
+      operations.push({ type: 'extra', written: written[i - 1] });
+      i -= 1;
+    } else {
+      operations.push({ type: 'missing', correct: correct[j - 1] });
+      j -= 1;
+    }
+  }
+  return operations.reverse();
+}
+function correctionHTML(written, correct) {
+  const operations = alignCharacters(Array.from(written), Array.from(correct));
+  let fixes = 0;
+  const html = operations.map((operation) => {
+    if (operation.type === 'same') return escapeHTML(operation.written);
+    fixes += 1;
+    if (operation.type === 'change') return `<span class="redpen"><del>${escapeHTML(operation.written)}</del><ins>${escapeHTML(operation.correct)}</ins></span>`;
+    if (operation.type === 'extra') {
+      return operation.written === ' '
+        ? '<span class="redpen mark" title="붙여 써요" aria-label="붙여 써요">⌒</span>'
+        : `<span class="redpen"><del>${escapeHTML(operation.written)}</del></span>`;
+    }
+    return operation.correct === ' '
+      ? '<span class="redpen mark" title="띄어 써요" aria-label="띄어 써요">∨</span>'
+      : `<span class="redpen"><ins>${escapeHTML(operation.correct)}</ins></span>`;
+  }).join('');
+  return { html, fixes };
+}
+const flowText = (value) => String(value || '').replace(/\s*\n+\s*/g, ' ').replace(/[ \t]{2,}/g, ' ').trim();
+const withoutPunctuation = (value) => flowText(String(value || '').replace(/[^가-힣0-9A-Za-z\s]/g, ' '));
+// 쓴 문장을 빨간 펜으로 고쳐 보여 줍니다. 고친 곳 수를 돌려줍니다.
+function showRedPen(text, target = '', element = document.querySelector('#recognizedText'), note = document.querySelector('#redPenNote')) {
+  const written = flowText(text);
+  let html = '';
+  let fixes = 0;
+  let message = '';
+  const targetHangul = comparisonText(target);
+  const cer = targetHangul.length >= 2 ? characterErrorRate(target, written) : null;
+  if (cer !== null && cer <= 0.6) {
+    // 따라 쓴 문장과 비교: 문장 부호는 글씨 읽기에서 자주 빠져서 비교하지 않습니다.
+    ({ html, fixes } = correctionHTML(withoutPunctuation(written), withoutPunctuation(target)));
+    message = '빨간 글자는 따라 쓸 문장과 다른 곳이에요. ∨는 띄어 쓰기, ⌒는 붙여 쓰기예요. 글씨가 잘못 읽혔을 수도 있으니 확인해 봐요.';
+  } else if (window.KoreanCheck && written) {
+    const checked = window.KoreanCheck.check(written);
+    if (checked.corrected !== written) {
+      ({ html, fixes } = correctionHTML(written, checked.corrected));
+      message = '빨간 글자는 맞춤법·띄어쓰기 규칙으로 고친 곳이에요. ∨는 띄어 쓰기, ⌒는 붙여 쓰기예요.';
+    }
+  }
+  if (fixes) {
+    element.innerHTML = html;
+    if (note) { note.textContent = message; note.classList.remove('hidden'); }
+  } else {
+    element.textContent = written || text;
+    if (note) note.classList.add('hidden');
+  }
+  return fixes;
+}
+
+// 단어별 인식률: 낮은 단어만 바로 보여 주고, 전체는 접어 둡니다(글이 길 때 결과가 끝없이 길어지지 않게).
+function renderWordChips(words, container = document.querySelector('#wordList')) {
+  container.replaceChildren();
+  const list = (words || []).filter((word) => word.text);
+  if (!list.length) return;
+  const makeChip = (word) => {
+    const chip = document.createElement('span');
+    const percent = confidencePercent(word.confidence);
+    chip.className = `word-chip${percent !== null && percent < 70 ? ' low' : ''}`;
+    chip.textContent = percent === null ? word.text : `${word.text} · ${percent}%`;
+    return chip;
+  };
+  const low = list.filter((word) => { const percent = confidencePercent(word.confidence); return percent !== null && percent < 70; });
+  if (low.length) {
+    const label = document.createElement('span');
+    label.className = 'word-list-label';
+    label.textContent = '흐리게 읽힌 단어';
+    container.append(label, ...low.map(makeChip));
+  }
+  const details = document.createElement('details');
+  details.className = 'word-details';
+  const summary = document.createElement('summary');
+  summary.textContent = `단어별 인식률 모두 보기 (${list.length}개)`;
+  const all = document.createElement('div');
+  all.className = 'word-list';
+  all.append(...list.map(makeChip));
+  details.append(summary, all);
+  container.append(details);
+}
+
+// 읽힘 원형 점수: 값에 따라 색을 바꿉니다(초록 85↑, 주황 60↑, 빨강).
+function setConfidenceRing(percent) {
+  const ring = document.querySelector('#confidenceRing');
+  if (!ring) return;
+  ring.style.setProperty('--value', String(percent ?? 0));
+  ring.style.setProperty('--ring', percent === null ? '#cfd8cc' : percent >= 85 ? '#2f7d5b' : percent >= 60 ? '#e9962e' : '#c94a44');
+  document.querySelector('#confidenceLabel').textContent = percent === null ? '—' : `${percent}%`;
+}
+
+// 인공지능 없이 규칙으로 맞춤법·띄어쓰기를 점검해 목록으로 보여 줍니다. 보고서용 요약 문장을 돌려줍니다.
+const RULE_KIND_LABEL = { spelling: '맞춤법', spacing: '띄어쓰기', punct: '문장 부호', hint: '살펴보기' };
+function renderRuleCheck(text, target = '') {
+  const list = document.querySelector('#ruleCheckList');
+  const note = document.querySelector('#spellingFeedback');
+  list.replaceChildren();
+  const input = String(text || '').trim();
+  if (!input || !window.KoreanCheck) {
+    note.textContent = '읽은 문장이 있으면 맞춤법과 띄어쓰기를 점검해요.';
+    return '';
+  }
+  const result = window.KoreanCheck.check(input, { target });
+  const makeItem = (kind, fixNode, why) => {
+    const item = document.createElement('div');
+    item.className = `rule-item ${kind}`;
+    const label = document.createElement('span');
+    label.className = 'rule-kind';
+    label.textContent = RULE_KIND_LABEL[kind] || '점검';
+    item.append(label, fixNode);
+    if (why) {
+      const reason = document.createElement('span');
+      reason.className = 'rule-why';
+      reason.textContent = why;
+      item.append(reason);
+    }
+    return item;
+  };
+  if (!result.items.length) {
+    const fix = document.createElement('span');
+    fix.className = 'rule-fix';
+    fix.textContent = '고칠 곳을 찾지 못했어요. 잘했어요!';
+    const ok = makeItem('ok', fix, '자주 틀리는 맞춤법과 띄어쓰기 규칙으로 살펴봤어요.');
+    ok.querySelector('.rule-kind').textContent = '점검 결과';
+    list.append(ok);
+  }
+  result.items.slice(0, 8).forEach((entry) => {
+    const fix = document.createElement('span');
+    fix.className = 'rule-fix';
+    if (entry.after) {
+      const del = document.createElement('del');
+      del.textContent = entry.before;
+      const ins = document.createElement('ins');
+      ins.textContent = entry.after;
+      fix.append(del, ' → ', ins);
+    } else fix.textContent = entry.before.length > 24 ? `${entry.before.slice(0, 24)}…` : entry.before;
+    list.append(makeItem(entry.kind, fix, entry.message));
+  });
+  if (result.items.length > 8) {
+    const more = document.createElement('p');
+    more.className = 'muted small';
+    more.textContent = `그 밖에 ${result.items.length - 8}곳이 더 있어요.`;
+    list.append(more);
+  }
+  note.textContent = '인공지능 없이 규칙으로 점검했어요. 글씨 사이가 넓으면 띄어쓰기를 잘못 읽을 수 있고, 규칙에 없는 실수는 찾지 못해요.';
+  return result.items.length
+    ? `규칙 점검 ${result.items.length}곳: ${result.items.slice(0, 6).map((entry) => (entry.after ? `${entry.before} → ${entry.after}` : entry.message)).join(' · ')}`
+    : '규칙 점검: 고칠 곳을 찾지 못했어요.';
+}
+
+function setProofreadButton() {
+  const button = document.querySelector('#proofreadButton');
+  button.classList.toggle('hidden', !solarProofreadAvailable);
+  button.disabled = !solarProofreadAvailable;
+  button.textContent = 'AI 교정 더 받기';
+}
+
 function setResult(data) {
   resultEmpty.classList.add('hidden');
   resultError.classList.add('hidden');
   resultContent.classList.remove('hidden');
   const percent = confidencePercent(data.confidence);
-  document.querySelector('#confidenceLabel').textContent = percent === null ? '측정 불가' : `${percent}%`;
+  setConfidenceRing(percent);
   document.querySelector('#confidenceBar').style.width = `${percent ?? 0}%`;
   document.querySelector('#confidenceCopy').textContent = percent === null
     ? '이번 결과에서 인식률을 받을 수 없었어요. 읽힌 문장을 확인해 주세요.'
     : percent >= 85 ? '잘 읽혔어요! 혹시 다른 글자로 읽히진 않았는지 확인해 주세요.'
       : percent >= 60 ? '대부분 읽혔어요. 표시된 단어를 한 번 더 살펴봐요.'
         : '읽기 어려운 부분이 있어요. 천천히 다시 써보면 좋아요.';
-  const text = data.text?.trim() || '글씨를 읽지 못했어요. 사진을 밝게 찍어 다시 시도해 주세요.';
+  const text = flowText(data.text) || '글씨를 읽지 못했어요. 사진을 밝게 찍어 다시 시도해 주세요.';
   document.querySelector('#resultModeTag').classList.add('hidden');
-  document.querySelector('#recognizedText').textContent = text;
+  document.querySelector('#shapeFeedback').textContent = '읽힘과 모양은 달라요. ‘칸 연습’에서 글자 크기·가운데 맞춤·크기 고르기를 살펴볼 수 있어요.';
   document.querySelector('#recognizedEditor').value = text;
-
-  const wordList = document.querySelector('#wordList');
-  wordList.replaceChildren();
-  (data.words || []).forEach((word) => {
-    if (!word.text) return;
-    const chip = document.createElement('span');
-    const wordPercent = confidencePercent(word.confidence);
-    chip.className = `word-chip${wordPercent !== null && wordPercent < 70 ? ' low' : ''}`;
-    chip.textContent = wordPercent === null ? word.text : `${word.text} · ${wordPercent}%`;
-    wordList.append(chip);
-  });
+  renderWordChips(data.words);
 
   const target = document.querySelector('#practicePrompt').textContent.trim();
+  showRedPen(data.text?.trim() ? text : '', practicingCharacter ? '' : target);
+  if (!data.text?.trim()) document.querySelector('#recognizedText').textContent = text;
   const recognized = text.replace(/\s/g, '');
   const expected = target.replace(/\s/g, '');
   const mismatches = findUnrecognizedExpectedCharacters(expected, recognized);
@@ -406,26 +818,17 @@ function setResult(data) {
   const candidate = mismatch || [...text.replace(/\s/g, '')].find((character) => /[가-힣]/.test(character)) || '봄';
   document.querySelector('#practiceTarget').textContent = candidate;
   document.querySelector('#practiceButton').dataset.character = candidate;
-  const spellingText = 'OCR은 글자 추출만 해요. OCR 결과 문장을 Solar AI가 별도로 맞춤법과 띄어쓰기 교정 제안해요.';
-  document.querySelector('#spellingFeedback').textContent = spellingText;
   document.querySelector('#proofreadComparison').classList.add('hidden');
-  document.querySelector('#proofreadButton').disabled = !solarProofreadAvailable;
-  document.querySelector('#proofreadButton').textContent = solarProofreadAvailable ? 'OCR 문장 교정하기' : 'Solar API 연결 필요';
-  const weakCharacters = new Set();
-  (data.words || []).filter((word) => Number.isFinite(word.confidence) && word.confidence < 0.7)
-    .flatMap((word) => [...word.text]).filter((character) => /[가-힣]/.test(character)).forEach((character) => weakCharacters.add(character));
-  mismatches.forEach((character) => weakCharacters.add(character));
-  const weakList = [...weakCharacters];
-  document.querySelector('#weakPracticeLetters').textContent = weakList.length
-    ? weakList.join(' · ')
-    : '뚜렷하게 어려운 글자를 찾지 못했어요.';
-  document.querySelector('#printWeakWorksheet').disabled = weakList.length === 0;
+  setProofreadButton();
+  const spellingText = data.text?.trim() ? renderRuleCheck(text, practicingCharacter ? '' : target) : '';
+  const weakList = weakCharactersFor(text, data.words, target);
+  showWeakCharacters(weakList);
   lastAnalysis = {
     text,
     confidence: percent,
     words: data.words || [],
     spelling: spellingText,
-    spellingSource: 'Solar AI 별도 교정',
+    spellingSource: '규칙 기반 점검',
     correctedText: '',
     provider: data.source || 'local-browser-ocr',
     target,
@@ -433,8 +836,22 @@ function setResult(data) {
     createdAt: new Date().toISOString()
   };
   analysisHistory = [lastAnalysis, ...analysisHistory].slice(0, 30);
-  localStorage.setItem('ttoBakReports', JSON.stringify(analysisHistory));
+  persistHistory();
   document.querySelector('.api-status').innerHTML = '<span></span> 분석 완료';
+}
+
+function weakCharactersFor(text, words, target) {
+  const mismatches = findUnrecognizedExpectedCharacters(String(target || '').replace(/\s/g, ''), String(text || '').replace(/\s/g, ''));
+  const weak = new Set();
+  (words || []).filter((word) => Number.isFinite(word.confidence) && word.confidence < 0.7)
+    .flatMap((word) => [...String(word.text || '')]).filter((character) => /[가-힣]/.test(character)).forEach((character) => weak.add(character));
+  mismatches.forEach((character) => weak.add(character));
+  return [...weak];
+}
+
+function showWeakCharacters(weakList, emptyText = '뚜렷하게 어려운 글자를 찾지 못했어요.') {
+  document.querySelector('#weakPracticeLetters').textContent = weakList.length ? weakList.join(' · ') : emptyText;
+  document.querySelector('#printWeakWorksheet').disabled = weakList.length === 0;
 }
 
 function findUnrecognizedExpectedCharacters(expected, recognized) {
@@ -479,9 +896,9 @@ async function getTesseractWorker() {
   return tesseractWorkerPromise;
 }
 
-async function analyzeInBrowser(image) {
+async function analyzeInBrowser(image, options = {}) {
   const worker = await getTesseractWorker();
-  const prepared = await prepareOcrImage(image);
+  const prepared = await prepareOcrImage(image, options);
   const { data } = await worker.recognize(prepared, { rotateAuto: true });
   const words = (data.words || []).map((word) => ({ text: keepKoreanOcrText(word.text), confidence: Number.isFinite(word.confidence) ? word.confidence / 100 : null })).filter((word) => /[가-힣]/.test(word.text));
   const confidenceValues = words.map((word) => word.confidence).filter(Number.isFinite);
@@ -507,41 +924,67 @@ async function getPaddleOcr(onProgress = () => {}) {
   return paddleOcrPromise;
 }
 
-async function analyzeWithPaddle(image, onProgress = () => {}) {
+// 2026-12-13 추가: PaddleOCR은 찾은 단어 상자를 읽는 순서대로 주지 않아(예: '우리 다른생각을 반에는'), 줄(세로 위치)별로 묶은 뒤
+// 왼쪽부터 정렬합니다. 같은 줄 판단: 세로 중심 차이가 단어 높이 중앙값의 절반보다 작으면 같은 줄.
+function readingOrder(items) {
+  const boxes = items.map((item) => {
+    const points = Array.isArray(item.poly) ? item.poly : [];
+    if (!points.length) return { item, cx: 0, cy: 0, height: 0 };
+    const ys = points.map((point) => point[1]);
+    const xs = points.map((point) => point[0]);
+    return { item, minX: Math.min(...xs), cy: (Math.min(...ys) + Math.max(...ys)) / 2, height: Math.max(...ys) - Math.min(...ys) };
+  });
+  if (boxes.some((box) => !box.height)) return items;
+  const heights = boxes.map((box) => box.height).sort((a, b) => a - b);
+  const tolerance = heights[Math.floor(heights.length / 2)] * 0.5;
+  const lines = [];
+  [...boxes].sort((a, b) => a.cy - b.cy).forEach((box) => {
+    const line = lines[lines.length - 1];
+    if (line && Math.abs(box.cy - line.cy) <= tolerance) {
+      line.boxes.push(box);
+      line.cy = line.boxes.reduce((sum, entry) => sum + entry.cy, 0) / line.boxes.length;
+    } else lines.push({ cy: box.cy, boxes: [box] });
+  });
+  return lines.flatMap((line) => line.boxes.sort((a, b) => a.minX - b.minX).map((box) => box.item));
+}
+
+async function analyzeWithPaddle(image, onProgress = () => {}, options = {}) {
   onProgress('PaddleOCR 한국어 모델 준비 중…');
   const ocr = await getPaddleOcr(onProgress);
   onProgress('한국어 손글씨를 읽는 중…');
-  const prepared = await prepareOcrImage(image);
+  const prepared = await prepareOcrImage(image, options);
   const [result] = await ocr.predict(prepared);
-  const items = (result?.items || []).map((item) => ({
+  const items = readingOrder(result?.items || []).map((item) => ({
     text: keepKoreanOcrText(item.text),
     confidence: Number.isFinite(item.score) ? Math.max(0, Math.min(1, item.score)) : null
   })).filter((item) => item.text);
   const scores = items.map((item) => item.confidence).filter(Number.isFinite);
   return {
-    text: items.map((item) => item.text).join('\n'),
+    text: items.map((item) => item.text).join(' '),
     confidence: scores.length ? scores.reduce((sum, score) => sum + score, 0) / scores.length : null,
     words: items,
     source: 'paddleocr-js-korean-pp-ocrv5'
   };
 }
 
-async function recognizeImageWithProvider(image, provider = document.querySelector('#analysisProvider').value, onProgress = () => {}) {
-  if (provider === 'local') return analyzeInBrowser(image);
-  if (provider === 'paddle') return analyzeWithPaddle(image, onProgress);
-  const prepared = await prepareOcrImage(image);
+async function recognizeImageWithProvider(image, provider = document.querySelector('#analysisProvider').value, onProgress = () => {}, options = {}) {
+  if (provider === 'local') return analyzeInBrowser(image, options);
+  if (provider === 'paddle') return analyzeWithPaddle(image, onProgress, options);
+  const prepared = await prepareOcrImage(image, options);
+  // 사진은 PNG로 보내면 서버 한도(10MB)를 넘기 쉬워 JPEG로 보냅니다. 회색조라 화질 차이는 거의 없습니다.
   const response = await fetch('/api/analyze', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ image: prepared.toDataURL('image/png'), provider })
+    body: JSON.stringify({ image: prepared.toDataURL('image/jpeg', 0.92), provider })
   });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || '분석에 실패했어요.');
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `분석 서버가 응답하지 않았어요. (${response.status})`);
   return data;
 }
 
 async function runAnalysis(image = getCanvasImage()) {
   if (!image) return showToast('먼저 글씨를 쓰거나 사진을 올려주세요.');
+  analysisRunId += 1;
   currentRequestImage = image;
   setLoading(true);
   resultEmpty.classList.add('hidden');
@@ -553,7 +996,13 @@ async function runAnalysis(image = getCanvasImage()) {
       analyzeButton.querySelector('.analyze-text').textContent = message.length > 20 ? `${message.slice(0, 18)}…` : message;
     });
     setResult(data);
-    if (solarProofreadAvailable && data.text?.trim()) runProofread(data.text).catch(() => {});
+    // 분석한 손글씨(필기 또는 사진)를 작게 저장해 보고서에서 다시 볼 수 있게 합니다.
+    const analysis = lastAnalysis;
+    makeThumbnail(image).then((thumbnail) => {
+      if (!thumbnail || !analysis) return;
+      analysis.writingImage = thumbnail;
+      persistHistory();
+    });
   } catch (error) {
     document.querySelector('#errorMessage').textContent = error.message || '잠시 후 다시 시도해 주세요.';
     resultError.classList.remove('hidden');
@@ -571,8 +1020,7 @@ async function loadProviders() {
     const response = await fetch('/api/providers');
     const data = await response.json();
     solarProofreadAvailable = Boolean(data.proofreadAvailable);
-    document.querySelector('#proofreadButton').disabled = !solarProofreadAvailable;
-    document.querySelector('#proofreadButton').textContent = solarProofreadAvailable ? 'OCR 문장 교정하기' : 'Solar API 연결 필요';
+    setProofreadButton();
     select.replaceChildren();
     (data.providers || [{ id: 'local', name: '기기 OCR', available: true }]).forEach((provider) => {
       const option = document.createElement('option');
@@ -602,7 +1050,7 @@ document.querySelector('#analysisProvider').addEventListener('change', (event) =
 });
 loadProviders();
 
-async function runProofread(text = document.querySelector('#recognizedText').textContent) {
+async function runProofread(text = document.querySelector('#recognizedEditor').value) {
   const input = String(text || '').trim();
   if (!input || input.startsWith('글씨를 읽지 못했어요')) return showToast('먼저 OCR로 글자를 추출해 주세요.');
   if (!solarProofreadAvailable) return showToast('맞춤법 교정은 Solar API가 연결되어야 사용할 수 있어요.');
@@ -610,34 +1058,39 @@ async function runProofread(text = document.querySelector('#recognizedText').tex
   const feedback = document.querySelector('#spellingFeedback');
   button.disabled = true;
   button.textContent = '교정 중…';
-  feedback.textContent = 'OCR 결과의 문장만 Solar AI가 따로 살펴보고 있어요. 이미지는 보내지 않아요.';
+  feedback.textContent = '읽은 문장만 Solar AI가 따로 살펴보고 있어요. 사진은 보내지 않아요.';
+  const runId = analysisRunId;
   try {
     const response = await fetch('/api/proofread', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: input })
     });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || '맞춤법 교정에 실패했어요.');
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || `맞춤법 교정 서버가 응답하지 않았어요. (${response.status})`);
+    // 교정을 기다리는 동안 새 분석을 시작했다면 이전 문장의 교정안은 버립니다.
+    if (runId !== analysisRunId) return;
     document.querySelector('#proofreadOriginal').textContent = result.original;
     document.querySelector('#proofreadCorrected').textContent = result.corrected;
     const changes = result.changes?.length ? `수정 제안: ${result.changes.join(' · ')}` : '맞춤법·띄어쓰기에서 뚜렷한 수정 제안이 없어요.';
     const note = `${changes} ${result.note || ''}`.trim();
     document.querySelector('#proofreadNote').textContent = note;
     document.querySelector('#proofreadComparison').classList.remove('hidden');
-    feedback.textContent = 'OCR 원문과 교정 제안을 비교하고, 필요한 경우에만 결과에 적용하세요.';
+    feedback.textContent = 'AI 교정 제안은 참고용이에요. 맞다고 생각할 때만 적용하세요.';
     if (lastAnalysis) {
       lastAnalysis.correctedText = result.corrected;
-      lastAnalysis.spelling = note;
-      lastAnalysis.spellingSource = 'Solar AI 별도 교정';
+      lastAnalysis.spelling = `${lastAnalysis.spelling ? `${lastAnalysis.spelling} / ` : ''}AI 교정: ${note}`;
+      lastAnalysis.spellingSource = '규칙 기반 점검 + Solar AI 교정';
       analysisHistory = [lastAnalysis, ...analysisHistory.filter((item) => item.createdAt !== lastAnalysis.createdAt)].slice(0, 30);
-      localStorage.setItem('ttoBakReports', JSON.stringify(analysisHistory));
+      persistHistory();
     }
   } catch (error) {
-    feedback.textContent = `${error.message} OCR로 추출한 원문은 유지되어 있어요.`;
+    if (runId === analysisRunId) feedback.textContent = `${error.message} OCR로 추출한 원문은 유지되어 있어요.`;
   } finally {
-    button.disabled = !solarProofreadAvailable;
-    button.textContent = '다시 교정하기';
+    if (runId === analysisRunId) {
+      button.disabled = !solarProofreadAvailable;
+      button.textContent = 'AI 교정 다시 받기';
+    }
   }
 }
 
@@ -645,13 +1098,13 @@ document.querySelector('#proofreadButton').addEventListener('click', () => runPr
 document.querySelector('#applyCorrection').addEventListener('click', () => {
   const corrected = document.querySelector('#proofreadCorrected').textContent.trim();
   if (!corrected) return;
-  document.querySelector('#recognizedText').textContent = corrected;
+  showRedPen(corrected, practicingCharacter ? '' : document.querySelector('#practicePrompt').textContent.trim());
   document.querySelector('#recognizedEditor').value = corrected;
   if (lastAnalysis) {
     lastAnalysis.text = corrected;
     lastAnalysis.correctedText = corrected;
     analysisHistory = [lastAnalysis, ...analysisHistory.filter((item) => item.createdAt !== lastAnalysis.createdAt)].slice(0, 30);
-    localStorage.setItem('ttoBakReports', JSON.stringify(analysisHistory));
+    persistHistory();
   }
   showToast('교정 제안을 결과 문장에 적용했어요.');
 });
@@ -663,7 +1116,16 @@ document.querySelector('#editTextButton').addEventListener('click', (event) => {
   text.classList.toggle('hidden', editing);
   event.currentTarget.textContent = editing ? '저장' : '직접 수정';
   if (!editing) {
-    text.textContent = editor.value.trim() || '읽힌 글씨가 없어요.';
+    const edited = editor.value.trim();
+    if (edited) showRedPen(edited, lastAnalysis?.mode === '태블릿 연습' ? lastAnalysis.targetText : (practicingCharacter ? '' : document.querySelector('#practicePrompt').textContent.trim()));
+    else text.textContent = '읽힌 글씨가 없어요.';
+    // 직접 고친 문장이 보고서·기록에도 반영되도록 마지막 분석 결과를 갱신합니다.
+    if (lastAnalysis && edited) {
+      lastAnalysis.text = edited;
+      if (lastAnalysis.mode === '태블릿 연습') lastAnalysis.tabletOcrText = edited;
+      analysisHistory = [lastAnalysis, ...analysisHistory.filter((item) => item !== lastAnalysis && item.createdAt !== lastAnalysis.createdAt)].slice(0, 30);
+      persistHistory();
+    }
     showToast('읽힌 문장을 수정했어요.');
   } else editor.focus();
 });
@@ -684,8 +1146,10 @@ document.querySelector('#practiceButton').addEventListener('click', () => {
   updatePlaceholder();
   resultContent.classList.add('hidden');
   resultEmpty.classList.remove('hidden');
+  showView('write');
+  syncPromptSelect();
   window.scrollTo({ top: 0, behavior: 'smooth' });
-  showToast(`‘${character}’ 글자 연습을 시작해요.`);
+  showToast(`‘${character}’ 글자를 크게 따라 써요. 위 ‘문장 바꾸기’로 문장 연습에 돌아갈 수 있어요.`);
 });
 
 const tabletDialog = document.querySelector('#tabletPracticeDialog');
@@ -701,49 +1165,49 @@ const tabletBoundaryFeedback = document.querySelector('#tabletBoundaryFeedback')
 const tabletOcrFeedback = document.querySelector('#tabletOcrFeedback');
 const tabletConfidence = document.querySelector('#tabletConfidence');
 
-function makeTabletLines(text, columns) {
-  const sourceLines = String(text || '').split(/\n/);
-  const result = [];
-  sourceLines.forEach((sourceLine) => {
-    const characters = Array.from(sourceLine);
-    if (!characters.length) {
-      result.push('');
-      return;
-    }
-    for (let index = 0; index < characters.length; index += columns) result.push(characters.slice(index, index + columns).join(''));
-  });
-  return result.length ? result : [''];
-}
-
+// 2026-12-13 수정: 칸이 너무 작다는 의견에 따라 한 줄 최대 14칸, 칸은 화면 폭에 맞춰 72~128px로 키웠습니다.
+// 높이가 낮아도 최소 3줄은 보이도록 칸 크기를 줄입니다. 칸 수·크기를 바꾸면 analyzeTabletShapes 기준도 함께 보세요.
 function getTabletLayout() {
   const rect = tabletInkCanvas.getBoundingClientRect();
   const width = Math.max(280, rect.width);
   const height = Math.max(180, rect.height);
-  const columns = Math.max(6, Math.min(22, Math.floor((width - 40) / 50)));
-  const cellSize = Math.max(30, Math.min(56, Math.floor((width - 32) / columns)));
-  const rowGap = 8;
+  const columns = Math.max(5, Math.min(14, Math.floor((width - 24) / 72)));
+  const gapRatio = 0.14;
+  const byWidth = Math.floor((width - 24) / columns);
+  const byHeight = Math.floor((height - 24) / (3 * (1 + gapRatio)));
+  const cellSize = Math.max(40, Math.min(128, byWidth, byHeight));
+  const rowGap = Math.max(6, Math.round(cellSize * gapRatio));
   const pairHeight = cellSize + rowGap;
-  const rowsPerPage = Math.max(1, Math.floor((height - 34) / pairHeight));
+  const rowsPerPage = Math.max(1, Math.floor((height - 24 + rowGap) / pairHeight));
   const startX = Math.max(12, (width - columns * cellSize) / 2);
   const startY = Math.max(14, (height - rowsPerPage * pairHeight) / 2);
   return { width, height, cellSize, columns, rowGap, pairHeight, rowsPerPage, startX, startY };
 }
 
+// 2026-12-13 수정: 같은 문장을 되풀이하지 않습니다. 고른 글을 원고지처럼 낱말 단위로 줄을 채우고,
+// 쪽이 남으면 다른 연습 문장을 이어 붙여 빈칸 없이 채웁니다. 채점은 학생이 실제로 쓴 칸만 쓰므로(tabletWrittenLines) 영향이 없습니다.
 function makeTabletPages(text, columns, rowsPerPage) {
-  const sourceLines = makeTabletLines(text, columns);
-  const lines = [...sourceLines];
-  const pages = [];
-  for (let index = 0; index < lines.length; index += rowsPerPage) {
-    const page = lines.slice(index, index + rowsPerPage);
-    let repeatIndex = 0;
-    while (page.length < rowsPerPage) {
-      page.push(sourceLines[(index + repeatIndex) % sourceLines.length]);
-      repeatIndex += 1;
-    }
-    pages.push(page);
-  }
-  return pages.length ? pages : [['']];
+  const own = String(text || '').trim();
+  if (!own) return [Array.from({ length: rowsPerPage }, () => '')];
+  // 종이가 들지 않는 화면 연습이라 짧은 글이어도 3쪽까지 다른 문장을 이어서 쓸 수 있게 합니다.
+  const pageCount = Math.max(3, Math.ceil(wrapTextToCells(own, columns).length / rowsPerPage));
+  const rows = wrapTextToCells(`${own} ${practiceFillerText(own)}`, columns).map((row) => row.join(''));
+  while (rows.length < pageCount * rowsPerPage) rows.push('');
+  return Array.from({ length: pageCount }, (_, index) => rows.slice(index * rowsPerPage, (index + 1) * rowsPerPage));
 }
+
+// 쪽을 채울 때 이어 붙일 다른 연습 글. 고른 글 다음 순서부터 돌아가며 써서 매번 같은 문장이 붙지 않게 합니다.
+function practiceFillerText(currentText) {
+  const normalize = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+  const current = normalize(currentText);
+  const texts = [...Object.values(practiceContents).filter((item) => item.author === '연습 문장'), ...Object.values(tabletExtraContents)]
+    .map((item) => normalize(item.text));
+  const start = Math.max(0, texts.indexOf(current) + 1);
+  return [...texts.slice(start), ...texts.slice(0, start)].filter((value) => value && value !== current && !current.includes(value)).join(' ');
+}
+
+// 원고지 쓰기처럼 마침표·쉼표는 칸의 왼쪽 아래에 씁니다.
+const LOW_PUNCTUATION = /^[.,。、]$/;
 
 function tabletPoint(event) {
   const rect = tabletInkCanvas.getBoundingClientRect();
@@ -752,10 +1216,20 @@ function tabletPoint(event) {
 
 function drawTabletStroke(ctx, stroke, width, height, lineWidth = 3.5) {
   if (!stroke?.length) return;
-  ctx.beginPath();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.strokeStyle = '#283d30';
+  if (stroke.some((point) => Number.isFinite(point.p))) {
+    for (let index = 1; index < stroke.length; index += 1) {
+      ctx.beginPath();
+      ctx.lineWidth = strokeWidth(lineWidth, stroke[index]);
+      ctx.moveTo(stroke[index - 1].x * width, stroke[index - 1].y * height);
+      ctx.lineTo(stroke[index].x * width, stroke[index].y * height);
+      ctx.stroke();
+    }
+    return;
+  }
+  ctx.beginPath();
   ctx.lineWidth = lineWidth;
   ctx.moveTo(stroke[0].x * width, stroke[0].y * height);
   for (let index = 1; index < stroke.length; index += 1) ctx.lineTo(stroke[index].x * width, stroke[index].y * height);
@@ -801,8 +1275,13 @@ function drawPracticeGrid(ctx, layout, lines, guideContext = null) {
           guideContext.fillStyle = '#b5c9b5';
           guideContext.font = `500 ${Math.max(20, Math.round(cellSize * 0.62))}px "Noto Sans KR", sans-serif`;
           guideContext.textAlign = 'center';
-          guideContext.textBaseline = 'middle';
-          guideContext.fillText(characters[column], x + cellSize / 2, guideY + cellSize / 2 + 1);
+          if (LOW_PUNCTUATION.test(characters[column])) {
+            guideContext.textBaseline = 'alphabetic';
+            guideContext.fillText(characters[column], x + cellSize * 0.27, guideY + cellSize * 0.8);
+          } else {
+            guideContext.textBaseline = 'middle';
+            guideContext.fillText(characters[column], x + cellSize / 2, guideY + cellSize / 2 + 1);
+          }
           guideContext.restore();
         }
       } else {
@@ -810,13 +1289,14 @@ function drawPracticeGrid(ctx, layout, lines, guideContext = null) {
       }
     }
   });
-  if (guideContext) {
+  const gridBottom = startY + lines.length * pairHeight - layout.rowGap;
+  if (guideContext && height - gridBottom >= 26) {
     guideContext.save();
     guideContext.fillStyle = '#9baa9b';
     guideContext.font = '10px "Noto Sans KR", sans-serif';
     guideContext.textAlign = 'right';
     guideContext.textBaseline = 'alphabetic';
-    guideContext.fillText('옅은 글씨 위에 그대로 겹쳐 써보세요 · 한 칸에 한 글자', width - 16, height - 10);
+    guideContext.fillText('옅은 글씨 위에 그대로 겹쳐 써보세요 · 한 칸에 한 글자', width - 16, height - 8);
     guideContext.restore();
   }
 }
@@ -873,6 +1353,7 @@ function renderTabletPractice() {
   (tabletStrokesByPage[tabletPageIndex] || []).forEach((stroke) => drawTabletStroke(tabletInkContext, stroke, layout.width, layout.height));
   updateTabletPageStatus();
   updateTabletBoundaryFeedback();
+  updateTabletShapeFeedback();
 }
 
 function sampleTabletStroke(stroke, width, height) {
@@ -937,6 +1418,84 @@ function updateTabletBoundaryFeedback() {
   tabletBoundaryFeedback.textContent = `${percent >= 97 ? '칸 경계를 잘 지키고 있어요' : '일부 획이 사각 칸을 벗어났어요'} · 안쪽 획 ${percent}% · 목표 칸 ${filledExpectedCells}/${expectedCells.length}${unexpectedCells ? ` · 다른 칸 ${unexpectedCells}` : ''}`;
 }
 
+// 칸별 글자 모양 관찰: 획마다 무게중심이 들어간 칸에 배정한 뒤, 칸 안에서의 크기·가운데 치우침·칸 밖으로 나간 정도를 잽니다.
+// 교육적으로 검증된 점수가 아니라 "작아요 / 오른쪽으로 치우쳤어요" 같은 관찰형 안내를 만들기 위한 값입니다.
+const SHAPE_LIMITS = { minSize: 0.45, maxOffset: 0.14, maxOverflow: 0.05 };
+function analyzeTabletShapes(pageIndex = tabletPageIndex) {
+  const lines = tabletPages[pageIndex] || [];
+  if (!tabletLayout || !lines.length) return null;
+  const { width, height, cellSize, startX, startY, pairHeight, columns } = tabletLayout;
+  const cells = new Map();
+  (tabletStrokesByPage[pageIndex] || []).forEach((stroke) => {
+    if (!stroke?.length) return;
+    const points = stroke.map((point) => ({ x: point.x * width, y: point.y * height }));
+    const centerX = points.reduce((sum, point) => sum + point.x, 0) / points.length;
+    const centerY = points.reduce((sum, point) => sum + point.y, 0) / points.length;
+    // 칸 밖으로 삐져나온 획도 놓치지 않도록 가장 가까운 칸 중심에 배정합니다(한 칸 거리 이내).
+    const lineIndex = Math.max(0, Math.min(lines.length - 1, Math.round((centerY - startY - cellSize / 2) / pairHeight)));
+    const column = Math.max(0, Math.min(columns - 1, Math.round((centerX - startX - cellSize / 2) / cellSize)));
+    const cellCenterX = startX + column * cellSize + cellSize / 2;
+    const cellCenterY = startY + lineIndex * pairHeight + cellSize / 2;
+    if (Math.abs(centerX - cellCenterX) > cellSize || Math.abs(centerY - cellCenterY) > cellSize) return;
+    const key = `${lineIndex}:${column}`;
+    if (!cells.has(key)) cells.set(key, { lineIndex, column, points: [] });
+    cells.get(key).points.push(...points);
+  });
+  const results = [];
+  cells.forEach(({ lineIndex, column, points }) => {
+    const character = Array.from(lines[lineIndex] || '')[column] || '';
+    // 마침표·쉼표는 왼쪽 아래에 작게 쓰는 것이 맞으므로 크기·가운데 맞춤 관찰에서 뺍니다.
+    if (!character.trim() || LOW_PUNCTUATION.test(character)) return;
+    const xs = points.map((point) => point.x);
+    const ys = points.map((point) => point.y);
+    const minX = Math.min(...xs); const maxX = Math.max(...xs);
+    const minY = Math.min(...ys); const maxY = Math.max(...ys);
+    const left = startX + column * cellSize;
+    const top = startY + lineIndex * pairHeight;
+    const size = Math.max(maxX - minX, maxY - minY) / cellSize;
+    const dx = ((minX + maxX) / 2 - (left + cellSize / 2)) / cellSize;
+    const dy = ((minY + maxY) / 2 - (top + cellSize / 2)) / cellSize;
+    const overflow = Math.max(0, left - minX, maxX - (left + cellSize), top - minY, maxY - (top + cellSize)) / cellSize;
+    const issues = [];
+    if (overflow > SHAPE_LIMITS.maxOverflow) issues.push('칸 밖으로 나갔어요');
+    else if (size < SHAPE_LIMITS.minSize) issues.push('조금 작아요');
+    if (Math.abs(dx) > SHAPE_LIMITS.maxOffset) issues.push(dx > 0 ? '오른쪽으로 치우쳤어요' : '왼쪽으로 치우쳤어요');
+    if (Math.abs(dy) > SHAPE_LIMITS.maxOffset) issues.push(dy > 0 ? '아래로 치우쳤어요' : '위로 치우쳤어요');
+    results.push({ character, lineIndex, column, size, dx, dy, overflow, issues });
+  });
+  if (!results.length) return null;
+  results.sort((a, b) => a.lineIndex - b.lineIndex || a.column - b.column);
+  const centered = results.filter((cell) => Math.abs(cell.dx) <= SHAPE_LIMITS.maxOffset && Math.abs(cell.dy) <= SHAPE_LIMITS.maxOffset).length;
+  const sized = results.filter((cell) => cell.overflow <= SHAPE_LIMITS.maxOverflow && cell.size >= SHAPE_LIMITS.minSize).length;
+  let evenness = null;
+  if (results.length >= 3) {
+    const mean = results.reduce((sum, cell) => sum + cell.size, 0) / results.length;
+    const deviation = Math.sqrt(results.reduce((sum, cell) => sum + (cell.size - mean) ** 2, 0) / results.length);
+    const variation = mean ? deviation / mean : 0;
+    evenness = variation < 0.18 ? '고르게 썼어요' : variation < 0.3 ? '조금 들쭉날쭉해요' : '크기가 들쭉날쭉해요';
+  }
+  return {
+    total: results.length,
+    centered,
+    sized,
+    evenness,
+    issues: results.filter((cell) => cell.issues.length).map((cell) => ({ character: cell.character, issues: cell.issues })),
+    issueCharacters: [...new Set(results.filter((cell) => cell.issues.length).map((cell) => cell.character).filter((character) => /[가-힣]/.test(character)))]
+  };
+}
+
+function shapeSummaryText(shape) {
+  if (!shape) return '칸 안에 쓰면 글자 크기와 가운데 맞춤을 살펴봐요.';
+  const head = `가운데 맞춤 ${shape.centered}/${shape.total} · 알맞은 크기 ${shape.sized}/${shape.total}${shape.evenness ? ` · ${shape.evenness}` : ''}`;
+  const details = shape.issues.slice(0, 4).map((item) => `${item.character}: ${item.issues.join(', ')}`).join(' / ');
+  return details ? `${head}. ${details}${shape.issues.length > 4 ? ` 외 ${shape.issues.length - 4}글자` : ''}` : `${head}. 칸 가운데에 알맞은 크기로 잘 썼어요.`;
+}
+
+function updateTabletShapeFeedback() {
+  const feedback = document.querySelector('#tabletShapeFeedback');
+  if (feedback) feedback.textContent = shapeSummaryText(analyzeTabletShapes());
+}
+
 function scheduleTabletBoundaryFeedback() {
   if (tabletBoundaryFrame) return;
   tabletBoundaryFrame = requestAnimationFrame(() => {
@@ -951,22 +1510,36 @@ function drawTabletSegment(previous, point) {
   tabletInkContext.lineCap = 'round';
   tabletInkContext.lineJoin = 'round';
   tabletInkContext.strokeStyle = '#283d30';
-  tabletInkContext.lineWidth = 3.5;
+  tabletInkContext.lineWidth = strokeWidth(3.5, point);
   tabletInkContext.moveTo(previous.x * tabletLayout.width, previous.y * tabletLayout.height);
   tabletInkContext.lineTo(point.x * tabletLayout.width, point.y * tabletLayout.height);
   tabletInkContext.stroke();
 }
 
+// OCR에는 필기 획만, 획이 있는 영역만 잘라 보냅니다. 판 전체를 보내면 글씨가 작아지고 빈 여백이 커져 인식이 떨어집니다.
 function tabletInkImage() {
   if (!tabletLayout || !tabletPageHasInk()) return null;
+  const strokesForPage = tabletStrokesByPage[tabletPageIndex] || [];
+  const { width, height, cellSize } = tabletLayout;
+  let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
+  strokesForPage.forEach((stroke) => stroke.forEach((point) => {
+    minX = Math.min(minX, point.x * width); maxX = Math.max(maxX, point.x * width);
+    minY = Math.min(minY, point.y * height); maxY = Math.max(maxY, point.y * height);
+  }));
+  const pad = cellSize * 0.6;
+  const left = Math.max(0, minX - pad);
+  const top = Math.max(0, minY - pad);
+  const cropWidth = Math.max(cellSize, Math.min(width, maxX + pad) - left);
+  const cropHeight = Math.max(cellSize, Math.min(height, maxY + pad) - top);
   const scale = 2;
   const output = document.createElement('canvas');
-  output.width = Math.round(tabletLayout.width * scale);
-  output.height = Math.round(tabletLayout.height * scale);
+  output.width = Math.round(cropWidth * scale);
+  output.height = Math.round(cropHeight * scale);
   const ctx = output.getContext('2d');
   ctx.fillStyle = '#fffefa';
   ctx.fillRect(0, 0, output.width, output.height);
-  (tabletStrokesByPage[tabletPageIndex] || []).forEach((stroke) => drawTabletStroke(ctx, stroke, output.width, output.height, 7));
+  ctx.setTransform(scale, 0, 0, scale, -left * scale, -top * scale);
+  strokesForPage.forEach((stroke) => drawTabletStroke(ctx, stroke, width, height, 3.5));
   return output.toDataURL('image/png');
 }
 
@@ -1001,6 +1574,29 @@ function tabletPracticeImageDataURL(scale = 1, mimeType = 'image/png', quality =
   return output.toDataURL(mimeType, quality);
 }
 
+// 학생이 실제로 획을 그은 칸의 안내 글자만 골라 줄별로 돌려줍니다. 페이지를 채우려고 반복해 둔
+// 안내 줄이나 아직 쓰지 않은 칸까지 정답으로 쓰면, 쓰지 않은 글자가 모두 '어려운 글자'로 잡히기 때문입니다.
+function tabletWrittenLines(pageIndex = tabletPageIndex) {
+  const lines = tabletPages[pageIndex] || [];
+  if (!tabletLayout || !lines.length) return [];
+  const counts = new Map();
+  (tabletStrokesByPage[pageIndex] || []).forEach((stroke) => {
+    sampleTabletStroke(stroke, tabletLayout.width, tabletLayout.height).forEach((point) => {
+      const x = point.x * tabletLayout.width;
+      const y = point.y * tabletLayout.height;
+      const lineIndex = Math.floor((y - tabletLayout.startY) / tabletLayout.pairHeight);
+      const column = Math.floor((x - tabletLayout.startX) / tabletLayout.cellSize);
+      if (lineIndex < 0 || lineIndex >= lines.length || column < 0 || column >= tabletLayout.columns) return;
+      const key = `${lineIndex}:${column}`;
+      counts.set(key, (counts.get(key) || 0) + 1);
+    });
+  });
+  return lines.map((line, lineIndex) => Array.from(line)
+    .filter((character, column) => character.trim() && (counts.get(`${lineIndex}:${column}`) || 0) >= 3)
+    .join(''))
+    .filter(Boolean);
+}
+
 async function inspectTabletWriting({ automatic = false } = {}) {
   if (tabletInspectBusy) return;
   const provider = document.querySelector('#analysisProvider').value;
@@ -1009,31 +1605,48 @@ async function inspectTabletWriting({ automatic = false } = {}) {
     return;
   }
   const image = tabletInkImage();
-  if (!image) return showToast('먼저 사각 칸에 글씨를 써주세요.');
+  if (!image) {
+    if (!automatic) showToast('먼저 사각 칸에 글씨를 써주세요.');
+    return;
+  }
   const measure = tabletWritingMeasure();
   if (measure.sampleCount < 4 || measure.distance < Math.max(8, tabletLayout.cellSize * 0.22)) {
     tabletOcrFeedback.textContent = '아직 OCR할 만한 글씨가 없어요. 사각 칸 안에 한 글자를 써주세요.';
     tabletConfidence.textContent = '읽힘 확인 대기';
     return;
   }
+  // 검사 도중 페이지를 넘기거나 글을 바꿔도 결과가 원래 페이지 기록으로 들어가도록 지금 상태를 고정합니다.
+  const pageIndex = tabletPageIndex;
+  const sessionId = tabletSessionId;
+  const pageLines = [...(tabletPages[pageIndex] || [])];
+  const writtenLines = tabletWrittenLines(pageIndex);
+  const boundary = { score: tabletBoundaryFeedback.dataset.score, occupancy: tabletBoundaryFeedback.dataset.occupancy };
+  const writingImage = tabletReportThumbnail();
+  const shape = analyzeTabletShapes(pageIndex);
   tabletInspectBusy = true;
+  analysisRunId += 1;
   document.querySelector('#tabletInspectNow').disabled = true;
-  tabletOcrFeedback.textContent = provider === 'paddle' ? 'PaddleOCR가 읽고 있어요…' : '기기 OCR이 읽고 있어요…';
+  tabletOcrFeedback.textContent = provider === 'paddle' ? 'PaddleOCR가 읽고 있어요…' : provider === 'local' ? '기기 OCR이 읽고 있어요…' : '선택한 API로 읽고 있어요…';
   try {
-    const result = await recognizeImageWithProvider(image, provider);
+    const result = await recognizeImageWithProvider(image, provider, () => {}, { photoCrop: false });
     const recognized = String(result.text || '').trim();
-    const candidateTargets = (tabletPages[tabletPageIndex] || []).filter((line) => line.trim()).map((line) => line.replace(/\s/g, ''));
-    const difference = candidateTargets.length && recognized
-      ? Math.min(...candidateTargets.map((targetLine) => characterErrorRate(targetLine, recognized)).filter(Number.isFinite))
-      : null;
-    const readable = difference === null ? null : Math.max(0, Math.round((1 - difference) * 100));
-    tabletOcrFeedback.textContent = recognized
-      ? `읽힌 글자: ${recognized.replace(/\n+/g, ' · ')}`
-      : '글자를 아직 읽지 못했어요. 획을 조금 크게 써보세요.';
-    tabletConfidence.textContent = `OCR ${confidencePercent(result.confidence) ?? '—'}% · 목표 일치 ${readable ?? '—'}%`;
-    tabletConfidence.title = 'OCR confidence와 목표 문장 일치율은 글씨 모양의 정답 점수가 아닌 참고값입니다.';
-    const targetText = (tabletPages[tabletPageIndex] || []).join('\n');
-    const record = saveTabletReportRecord({ result, recognized, readable, targetText });
+    const targetText = writtenLines.length ? writtenLines.join('\n') : pageLines.filter((line) => line.trim()).join('\n');
+    let difference = null;
+    if (recognized && writtenLines.length) difference = characterErrorRate(writtenLines.join(''), recognized);
+    else if (recognized) {
+      const candidates = pageLines.filter((line) => line.trim()).map((line) => characterErrorRate(line, recognized)).filter(Number.isFinite);
+      difference = candidates.length ? Math.min(...candidates) : null;
+    }
+    const readable = Number.isFinite(difference) ? Math.max(0, Math.round((1 - difference) * 100)) : null;
+    const stillSamePage = sessionId === tabletSessionId && pageIndex === tabletPageIndex;
+    if (stillSamePage) {
+      tabletOcrFeedback.textContent = recognized
+        ? `읽힌 글자: ${recognized.replace(/\n+/g, ' · ')}`
+        : '글자를 아직 읽지 못했어요. 획을 조금 크게 써보세요.';
+      tabletConfidence.textContent = `OCR ${confidencePercent(result.confidence) ?? '—'}% · 목표 일치 ${readable ?? '—'}%`;
+      tabletConfidence.title = 'OCR confidence와 목표 문장 일치율은 글씨 모양의 정답 점수가 아닌 참고값입니다.';
+    }
+    const record = saveTabletReportRecord({ result, recognized, readable, targetText, pageIndex, sessionId, boundary, writingImage, shape });
     showTabletResultInCoach(record, result);
     document.querySelector('#showTabletCoachResult').classList.remove('hidden');
   } catch (error) {
@@ -1051,16 +1664,13 @@ function tabletReportThumbnail() {
   return tabletPracticeImageDataURL(scale, 'image/jpeg', 0.56) || '';
 }
 
-function saveTabletReportRecord({ result, recognized, readable, targetText }) {
-  const recordId = `${tabletSessionId || 'tablet-session'}:${tabletPageIndex}`;
+function saveTabletReportRecord({ result, recognized, readable, targetText, pageIndex = tabletPageIndex, sessionId = tabletSessionId, boundary = {}, writingImage = '', shape = null }) {
+  const recordId = `${sessionId || 'tablet-session'}:${pageIndex}`;
   const existing = analysisHistory.find((item) => item.id === recordId);
-  const expectedCharacters = String(targetText || '').replace(/\s/g, '');
-  const missing = findUnrecognizedExpectedCharacters(expectedCharacters, recognized.replace(/\s/g, ''));
-  const lowConfidenceCharacters = (result.words || [])
-    .filter((word) => Number.isFinite(word.confidence) && word.confidence < 0.7)
-    .flatMap((word) => [...word.text])
-    .filter((character) => /[가-힣]/.test(character));
-  const weakCharacters = [...new Set([...missing, ...lowConfidenceCharacters])];
+  // 예전에는 weakCharacters 키가 두 번 있어 뒤의 빈 배열이 계산 결과를 덮어썼습니다.
+  // OCR로 읽히지 않은 글자에 더해, 칸 밖으로 나가거나 치우치게 쓴 글자도 다시 연습할 글자로 모읍니다.
+  const weakCharacters = [...new Set([...weakCharactersFor(recognized, result.words, targetText), ...(shape?.issueCharacters || [])])];
+  const boundaryScore = Number(boundary.score);
   const record = {
     ...(existing || {}),
     id: recordId,
@@ -1070,29 +1680,19 @@ function saveTabletReportRecord({ result, recognized, readable, targetText }) {
     confidence: confidencePercent(result.confidence),
     targetText: String(targetText || '').trim(),
     targetMatchPercent: readable,
-    tabletBoundaryPercent: Number.isFinite(Number(tabletBoundaryFeedback.dataset.score)) ? Number(tabletBoundaryFeedback.dataset.score) : null,
-    tabletExpectedCellsFilled: tabletBoundaryFeedback.dataset.occupancy || null,
+    tabletBoundaryPercent: boundary.score !== undefined && boundary.score !== '' && Number.isFinite(boundaryScore) ? boundaryScore : null,
+    tabletExpectedCellsFilled: boundary.occupancy || null,
     weakCharacters,
-    tabletPage: tabletPageIndex + 1,
+    tabletShape: shape ? { total: shape.total, centered: shape.centered, sized: shape.sized, evenness: shape.evenness, summary: shapeSummaryText(shape) } : null,
+    tabletPage: pageIndex + 1,
     spelling: '',
-    weakCharacters: [],
-    writingImage: tabletReportThumbnail(),
+    writingImage: writingImage || existing?.writingImage || '',
     provider: result.source || document.querySelector('#analysisProvider').value,
     createdAt: new Date().toISOString()
   };
   analysisHistory = [record, ...analysisHistory.filter((item) => item.id !== recordId)].slice(0, 30);
   lastAnalysis = record;
-  try {
-    localStorage.setItem('ttoBakReports', JSON.stringify(analysisHistory));
-  } catch {
-    analysisHistory = analysisHistory.map((item, index) => index > 4 && item.mode === '태블릿 연습' ? { ...item, writingImage: '' } : item);
-    try {
-      localStorage.setItem('ttoBakReports', JSON.stringify(analysisHistory));
-      showToast('태블릿 결과를 저장했어요. 오래된 미리보기 이미지는 용량을 위해 제외했어요.');
-    } catch {
-      showToast('기기 저장 공간이 부족해 보고서 기록을 저장하지 못했어요.');
-    }
-  }
+  persistHistory();
   return record;
 }
 
@@ -1102,34 +1702,29 @@ function showTabletResultInCoach(record, ocrResult) {
   resultError.classList.add('hidden');
   resultContent.classList.remove('hidden');
   document.querySelector('#resultModeTag').classList.remove('hidden');
-  document.querySelector('#confidenceLabel').textContent = record.confidence == null ? '측정 불가' : `${record.confidence}%`;
+  setConfidenceRing(record.confidence ?? null);
   document.querySelector('#confidenceBar').style.width = `${record.confidence ?? 0}%`;
-  document.querySelector('#confidenceCopy').textContent = `태블릿 연습 · 칸 안쪽 획 ${record.tabletBoundaryPercent ?? '—'}% · 목표 칸 채움 ${record.tabletExpectedCellsFilled ? `${record.tabletExpectedCellsFilled}%` : '—'} · 목표 글자 일치 ${record.targetMatchPercent ?? '—'}%. 모두 참고용 지표예요.`;
-  document.querySelector('#recognizedText').textContent = text;
-  document.querySelector('#recognizedEditor').value = text;
+  document.querySelector('#confidenceCopy').textContent = `칸 연습 · 칸 안쪽 획 ${record.tabletBoundaryPercent ?? '—'}% · 목표 칸 채움 ${record.tabletExpectedCellsFilled ? `${record.tabletExpectedCellsFilled}%` : '—'} · 목표 글자 일치 ${record.targetMatchPercent ?? '—'}%. 모두 참고용 지표예요.`;
+  showRedPen(text, record.targetText);
+  document.querySelector('#recognizedEditor').value = flowText(text);
   document.querySelector('#proofreadComparison').classList.add('hidden');
-  document.querySelector('#spellingFeedback').textContent = `태블릿 OCR이 읽은 문장입니다. 따라 쓴 내용: ${record.targetText || '직접 입력'}. 맞춤법은 OCR과 별도로 교정할 수 있어요.`;
-  document.querySelector('#proofreadButton').disabled = !solarProofreadAvailable;
-  document.querySelector('#proofreadButton').textContent = solarProofreadAvailable ? 'OCR 문장 교정하기' : 'Solar API 연결 필요';
-  const words = document.querySelector('#wordList');
-  words.replaceChildren();
-  (ocrResult.words || []).forEach((word) => {
-    if (!word.text) return;
-    const chip = document.createElement('span');
-    const percent = confidencePercent(word.confidence);
-    chip.className = `word-chip${percent !== null && percent < 70 ? ' low' : ''}`;
-    chip.textContent = percent === null ? word.text : `${word.text} · ${percent}%`;
-    words.append(chip);
-  });
+  record.spelling = renderRuleCheck(record.tabletOcrText || record.text, record.targetText);
+  persistHistory();
+  setProofreadButton();
+  renderWordChips(ocrResult.words);
   document.querySelector('#weakPracticeLetters').textContent = record.weakCharacters?.length
     ? record.weakCharacters.join(' · ')
     : '이번 검사에서 뚜렷하게 어려운 글자를 찾지 못했어요.';
   document.querySelector('#printWeakWorksheet').disabled = !record.weakCharacters?.length;
+  document.querySelector('#shapeFeedback').textContent = record.tabletShape?.summary
+    ? `태블릿 사각 칸 관찰 · ${record.tabletShape.summary} (참고용 관찰이며 공인 점수가 아니에요.)`
+    : '사각 칸 안에 쓴 글자가 없어 모양을 살펴보지 못했어요.';
   document.querySelector('.api-status').innerHTML = '<span></span> 태블릿 연습 결과';
 }
 
 document.querySelector('#showTabletCoachResult').addEventListener('click', () => {
   tabletDialog.close();
+  showView('write');
   requestAnimationFrame(() => {
     document.querySelector('#resultCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
@@ -1164,6 +1759,8 @@ document.querySelector('#tabletPracticeClose').addEventListener('click', () => t
 tabletDialog.addEventListener('close', () => {
   tabletResizeObserver?.disconnect();
   clearTimeout(tabletAutoInspectTimer);
+  tabletActiveStroke = null;
+  tabletPointerId = null;
 });
 tabletTextInput.addEventListener('input', () => {
   if (tabletContentSelect.value !== 'custom' && tabletTextInput.value !== tabletPracticeContents[tabletContentSelect.value]?.text) tabletContentSelect.value = 'custom';
@@ -1174,10 +1771,30 @@ tabletTextInput.addEventListener('input', () => {
   tabletConfidence.textContent = '읽힘 —';
   renderTabletPractice();
 });
+let tabletErasingPointerId = null;
+function eraseOnTablet(event) {
+  if (!tabletLayout) return;
+  const list = tabletStrokesByPage[tabletPageIndex] || [];
+  const next = strokesAfterErase(list, tabletPoint(event), 16 / tabletLayout.width, 16 / tabletLayout.height);
+  if (next.length === list.length) return;
+  tabletStrokesByPage[tabletPageIndex] = next;
+  renderTabletPractice();
+  scheduleTabletAutoInspect();
+}
 tabletInkCanvas.addEventListener('pointerdown', (event) => {
   event.preventDefault();
-  tabletInkCanvas.setPointerCapture(event.pointerId);
-  const point = tabletPoint(event);
+  if (!tabletLayout || !acceptPointer(event, tabletPointerId)) return;
+  // 다음 획을 쓰기 시작하면 자동 검사를 미뤄, 글자를 쓰는 도중에 OCR이 돌지 않게 합니다.
+  clearTimeout(tabletAutoInspectTimer);
+  if (isPenEraser(event)) {
+    tabletErasingPointerId = event.pointerId;
+    try { tabletInkCanvas.setPointerCapture(event.pointerId); } catch { /* 무시 */ }
+    eraseOnTablet(event);
+    return;
+  }
+  tabletPointerId = event.pointerId;
+  try { tabletInkCanvas.setPointerCapture(event.pointerId); } catch { /* 캡처 미지원 환경 */ }
+  const point = withPressure(tabletPoint(event), event);
   tabletActiveStroke = [point];
   if (!tabletStrokesByPage[tabletPageIndex]) tabletStrokesByPage[tabletPageIndex] = [];
   tabletStrokesByPage[tabletPageIndex].push(tabletActiveStroke);
@@ -1187,18 +1804,24 @@ tabletInkCanvas.addEventListener('pointerdown', (event) => {
   updateTabletBoundaryFeedback();
 });
 tabletInkCanvas.addEventListener('pointermove', (event) => {
-  if (!tabletActiveStroke) return;
+  if (event.pointerId === tabletErasingPointerId) return eraseOnTablet(event);
+  if (!tabletActiveStroke || event.pointerId !== tabletPointerId) return;
   event.preventDefault();
-  const point = tabletPoint(event);
-  const previous = tabletActiveStroke[tabletActiveStroke.length - 1];
-  tabletActiveStroke.push(point);
-  drawTabletSegment(previous, point);
+  coalescedEvents(event).forEach((sample) => {
+    const point = withPressure(tabletPoint(sample), sample);
+    const previous = tabletActiveStroke[tabletActiveStroke.length - 1];
+    tabletActiveStroke.push(point);
+    drawTabletSegment(previous, point);
+  });
   scheduleTabletBoundaryFeedback();
 });
-function finishTabletStroke() {
-  if (!tabletActiveStroke) return;
+tabletInkCanvas.addEventListener('pointerup', (event) => { if (event.pointerId === tabletErasingPointerId) tabletErasingPointerId = null; });
+function finishTabletStroke(event) {
+  if (!tabletActiveStroke || (event && event.pointerId !== tabletPointerId)) return;
   tabletActiveStroke = null;
+  tabletPointerId = null;
   updateTabletBoundaryFeedback();
+  updateTabletShapeFeedback();
   scheduleTabletAutoInspect();
 }
 tabletInkCanvas.addEventListener('pointerup', finishTabletStroke);
@@ -1230,13 +1853,9 @@ document.querySelector('#tabletSaveImage').addEventListener('click', async () =>
   if (!tabletPageHasInk()) return showToast('먼저 저장할 글씨를 써주세요.');
   try {
     const imageData = tabletPracticeImageDataURL(2, 'image/png');
-    const blob = await (await fetch(imageData)).blob();
-    if (!blob) return showToast('이미지를 만들지 못했어요. 다시 시도해 주세요.');
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = `또박또박-연습-${tabletPageIndex + 1}-${new Date().toISOString().slice(0, 10)}.png`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1200);
+    if (!imageData) return showToast('이미지를 만들지 못했어요. 다시 시도해 주세요.');
+    await downloadDataURL(imageData, `또박또박-연습-${tabletPageIndex + 1}-${new Date().toISOString().slice(0, 10)}.png`);
+    showToast('연습한 페이지를 이미지로 저장했어요. ‘사진 올리기’로 다시 불러와 검사할 수 있어요.');
   } catch {
     showToast('이미지를 저장하지 못했어요. 다시 시도해 주세요.');
   }
@@ -1291,6 +1910,8 @@ function stopCamera() {
   cameraVideo.srcObject = null;
 }
 document.querySelector('#cameraButton').addEventListener('click', async () => {
+  cameraCaptureHandler = null;
+  document.querySelector('#cameraHint').textContent = '밝은 곳에서 글씨가 화면 안에 잘 들어오게 찍어 주세요.';
   if (!navigator.mediaDevices?.getUserMedia) return showToast('카메라 사용을 지원하지 않는 브라우저예요. 사진을 올려주세요.');
   document.querySelector('#captureButton').disabled = false;
   cameraDialog.showModal();
@@ -1298,15 +1919,29 @@ document.querySelector('#cameraButton').addEventListener('click', async () => {
 });
 cameraSelect.addEventListener('change', () => startCamera(cameraSelect.value));
 document.querySelector('#closeCamera').addEventListener('click', () => cameraDialog.close());
-cameraDialog.addEventListener('close', stopCamera);
+cameraDialog.addEventListener('close', () => {
+  stopCamera();
+  // 찍지 않고 닫으면 도전 채점 연결을 풉니다(다음에 쓰기 화면 카메라가 도전으로 가지 않게).
+  setTimeout(() => { if (!cameraDialog.open) cameraCaptureHandler = null; }, 0);
+});
+let cameraCaptureHandler = null;
 document.querySelector('#captureButton').addEventListener('click', () => {
   if (!cameraVideo.videoWidth) return showToast('카메라 화면이 준비될 때까지 잠시 기다려 주세요.');
   const photoCanvas = document.querySelector('#captureCanvas');
   photoCanvas.width = cameraVideo.videoWidth;
   photoCanvas.height = cameraVideo.videoHeight;
   photoCanvas.getContext('2d').drawImage(cameraVideo, 0, 0);
+  if (cameraCaptureHandler) {
+    const handler = cameraCaptureHandler;
+    cameraCaptureHandler = null;
+    const shot = photoCanvas.toDataURL('image/jpeg', 0.92);
+    cameraDialog.close();
+    handler(shot);
+    return;
+  }
   uploadedImage = photoCanvas.toDataURL('image/jpeg', 0.9);
   uploadedPhoto.src = uploadedImage;
+  resetEnhancedPreview();
   photoPreview.classList.remove('hidden');
   strokes = [];
   redoStack = [];
@@ -1320,7 +1955,6 @@ function escapeHTML(value) {
   return String(value).replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
 }
 
-const worksheetDialog = document.querySelector('#worksheetDialog');
 const worksheetType = document.querySelector('#worksheetType');
 const worksheetText = document.querySelector('#worksheetText');
 const weakLetterField = document.querySelector('#weakLetterField');
@@ -1467,98 +2101,189 @@ tabletContentSelect.addEventListener('change', () => {
   } else setTabletContent(tabletContentSelect.value);
 });
 
-function worksheetContent(type, value) {
-  if (type === 'trace') return '';
-  if (type === 'square') return `<div class="worksheet-content"><p>${value ? `연습할 내용: ${escapeHTML(value)}` : '한 묶음(2×2 작은 칸)에 글자 하나씩 써보세요.'}</p></div>`;
-  return `<div class="worksheet-content"><p>${value ? `연습할 내용: ${escapeHTML(value)}` : '내가 쓰고 싶은 글을 자유롭게 써보세요.'}</p></div>`;
+// ---------- 연습지(A4) ----------
+// 2026-12-13 새로 만듦: 미리보기와 인쇄가 같은 HTML·같은 mm 규칙(styles.css의 .ws)을 씁니다.
+// 쪽 크기 210×297mm, 여백 위 12·좌우 14·아래 10mm → 본문 182mm 폭. 머리말 30mm·꼬리말 6mm를 빼면 칸 영역은 239mm.
+// 칸 수·줄 수는 이 높이를 꽉 채우도록 계산해 종이에 빈 곳이 남지 않게 합니다. 값을 바꾸면 styles.css의 .ws 규칙도 함께 바꾸세요.
+const SHEET_BODY = { width: 182, height: 239 };
+
+// 원고지 쓰기 방식: 한 글자에 한 칸, 띄어 쓰는 곳은 한 칸을 비우고, 줄 끝까지 빈칸 없이 채웁니다(낱말이 다음 줄로 이어질 수 있음).
+// 줄의 첫 칸에는 띄어쓰기 빈칸을 두지 않습니다. 시처럼 줄바꿈(\n)이 있는 글은 그 줄바꿈을 지킵니다.
+function wrapTextToCells(text, columns) {
+  const rows = [];
+  String(text || '').split(/\n+/).map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean).forEach((line) => {
+    let row = [];
+    Array.from(line).forEach((character) => {
+      if (row.length === columns) {
+        rows.push(row);
+        row = [];
+      }
+      if (character === ' ' && !row.length) return;
+      row.push(character);
+    });
+    if (row.length) rows.push(row);
+  });
+  return rows;
 }
 
-function buildWorksheetHTML({ forPrint = false } = {}) {
+function sheetCellRow(characters, columns, guide = false) {
+  return `<div class="sr">${Array.from({ length: columns }, (_, index) => {
+    const character = characters[index] || '';
+    const visible = guide && character && character !== ' ';
+    const low = visible && LOW_PUNCTUATION.test(character) ? ' p' : '';
+    return `<span class="sc${visible ? ' g' : ''}${low}">${visible ? escapeHTML(character) : ''}</span>`;
+  }).join('')}</div>`;
+}
+
+function sheetPage({ kind, title, page = 1, pages = 1, guide, source = '', body, foot }) {
+  return `<section class="print-page ws ws-${kind}">
+    <header class="ws-head">
+      <div class="ws-title"><h3>${title}</h3><small>${pages > 1 ? `${page} / ${pages}쪽 · ` : ''}또박또박</small></div>
+      <div class="ws-meta"><span>이름<i></i></span><span>날짜<i class="short"></i>년<i class="tiny"></i>월<i class="tiny"></i>일</span></div>
+      <p class="ws-guide">${guide}</p>
+      <p class="ws-source">${source}</p>
+    </header>
+    <div class="ws-body">${body}</div>
+    <footer class="ws-foot">${foot}</footer>
+  </section>`;
+}
+
+function buildWorksheetHTML() {
   const type = worksheetType.value;
   const selectedContent = practiceContents[worksheetPromptSelect.value];
-  const value = type === 'diagnostic' ? diagnosticsText : type === 'weak' ? weakLetters.value : worksheetText.value.trim();
-  if (type === 'diagnostic') {
-    const syllable = (initialIndex, vowelIndex, finalIndex = 0) => String.fromCharCode(0xac00 + (initialIndex * 21 + vowelIndex) * 28 + finalIndex);
-    const initialGroups = hangulInitials.map((initial, initialIndex) => ({
-      label: initial,
-      cells: hangulVowels.map((_, vowelIndex) => syllable(initialIndex, vowelIndex)).join('　')
-    }));
-    const finalCells = Array.from({ length: 28 }, (_, finalIndex) => syllable(0, 0, finalIndex)).join('　');
-    const pageGroups = [initialGroups.slice(0, 5), initialGroups.slice(5, 10), initialGroups.slice(10, 15), initialGroups.slice(15)];
-    const totalDiagnosticPages = 5;
-    const practiceCells = (count = 10) => `<div class="diagnostic-writing-grid">${Array.from({ length: count }, () => '<span class="diagnostic-writing-cell"><i></i><i></i><i></i><i></i></span>').join('')}</div>`;
-    const pageHTML = (groups, pageNumber, includeFinals = false) => {
-      const className = forPrint ? 'print-page diagnostic-print-page' : 'diagnostic-preview-page';
-      return `<div class="${className}"><h3>바른 글씨 기본 진단 연습지 <small>${pageNumber} / ${totalDiagnosticPages}</small></h3><div class="worksheet-meta"><span>이름: __________________</span><span>날짜: ______년 ___월 ___일</span></div><p class="worksheet-instruction">연한 글자 조합을 살펴보고, 아래 큰 칸에 골라서 직접 써보세요.</p>${groups.map((group) => `<div class="diagnostic-unit"><div class="diagnostic-syllables"><span>${group.label}</span>${group.cells}</div><span class="diagnostic-practice-label">직접 써보기</span>${practiceCells(10)}</div>`).join('')}${includeFinals ? `<p class="diagnostic-final-title">받침이 있는 글자도 크게 써봐요</p><div class="diagnostic-syllables diagnostic-finals">${finalCells}</div><span class="diagnostic-practice-label">받침 글자 연습</span>${practiceCells(15)}<p class="diagnostic-sentence">바른 글씨는 읽는 사람을 기분 좋게 합니다.</p>${practiceCells(10)}` : ''}<p class="worksheet-preview-foot">한글 기본 초성 19자 × 중성 21자 · 받침 27가지 모양</p></div>`;
-    };
-    const pages = [
-      ...pageGroups.map((groups, index) => pageHTML(groups, index + 1)),
-      pageHTML([], 5, true)
-    ];
-    if (forPrint) return pages.join('');
-    return `<div class="diagnostic-preview-note">기본 자모와 큰 직접 쓰기 칸이 있는 총 5장 진단지예요. 인쇄 미리보기에서 모든 장을 확인할 수 있어요.</div>${pages[0]}`;
+  const text = worksheetText.value.trim();
+  const source = selectedContent && selectedContent.author !== '연습 문장' && text === selectedContent.text
+    ? `${escapeHTML(selectedContent.author)} · 「${escapeHTML(selectedContent.label)}」 · 저작권 보호기간이 끝난 작품(위키문헌)` : '';
+
+  if (type === 'trace') {
+    // 칸 12.9mm × 14칸(181mm). 본보기 줄 + 따라 쓰는 줄 = 한 묶음(25.8mm) → 한 쪽에 9묶음.
+    // 남는 묶음은 같은 문장을 되풀이하지 않고 다른 연습 문장(practiceFillerText)으로 채웁니다.
+    const columns = 14;
+    const perPage = 9;
+    const own = text || '따라 쓸 문장을 입력해 주세요.';
+    const ownRows = wrapTextToCells(own, columns).length;
+    const pageCount = Math.max(1, Math.ceil(ownRows / perPage));
+    const filled = wrapTextToCells(`${own} ${practiceFillerText(own)}`, columns).slice(0, pageCount * perPage);
+    while (filled.length < pageCount * perPage) filled.push([]);
+    return Array.from({ length: pageCount }, (_, pageIndex) => sheetPage({
+      kind: 'trace',
+      title: '따라 쓰기 연습지',
+      page: pageIndex + 1,
+      pages: pageCount,
+      guide: '연한 글씨를 따라 쓰고, 바로 아래 칸에 혼자 한 번 더 써요. 빈칸은 띄어 쓰는 곳이에요.',
+      source,
+      body: filled.slice(pageIndex * perPage, (pageIndex + 1) * perPage)
+        .map((row) => `<div class="trace-pair" style="--cell:12.9mm">${sheetCellRow(row, columns, true)}${sheetCellRow([], columns)}</div>`).join(''),
+      foot: ownRows < perPage * pageCount ? '고른 글 뒤에는 다른 연습 문장을 이어 두었어요 · 마침표·쉼표는 칸의 왼쪽 아래에 써요.' : '한 칸에 한 글자 · 마침표·쉼표는 칸의 왼쪽 아래에 써요.'
+    })).join('');
   }
+
+  if (type === 'square') {
+    const ratio = squareSizeRatios.includes(Number(squareSizeSelect.value)) ? Number(squareSizeSelect.value) : 1;
+    // 위 '연습할 내용' 상자 14mm + 크기 안내 6.5mm + 사이 1.5mm를 뺀 217mm를 칸으로 꽉 채웁니다.
+    // 고른 단계 크기(13mm × 배율)에 가깝게 줄 수를 정한 뒤, 칸 크기를 조금 맞춰 아래 빈 곳이 남지 않게 합니다.
+    const target = 13 * ratio;
+    const gridHeight = SHEET_BODY.height - 22 - 0.5; // 0.5mm: 맨 아래 칸 테두리가 잘리지 않게
+    const columns = Math.floor(SHEET_BODY.width / target);
+    const rowCount = Math.ceil(gridHeight / target - 0.2);
+    const cell = Math.min(gridHeight / rowCount, (SHEET_BODY.width - 0.4) / columns);
+    const level = squareSizeRatios.indexOf(ratio) + 1;
+    return sheetPage({
+      kind: 'square',
+      title: '사각 칸 바른 글씨 공책',
+      guide: '한 칸에 글자 하나씩, 점선 십자의 가운데에 맞춰 써요.',
+      source,
+      body: `<p class="ws-text">${text ? `연습할 내용: ${escapeHTML(text)}` : '쓰고 싶은 글을 한 칸에 한 글자씩 써 보세요.'}</p>
+        <p class="ws-note">${level}단계 칸 · 한 칸 ${cell.toFixed(1)}mm · ${columns}칸 × ${rowCount}줄</p>
+        <div class="ws-grid" style="--cell:${cell.toFixed(2)}mm">${Array.from({ length: rowCount }, () => sheetCellRow([], columns)).join('')}</div>`,
+      foot: '또박또박 · 한 글자씩 천천히, 읽기 쉽게 써요.'
+    });
+  }
+
   if (type === 'weak') {
     const characters = [...new Set(weakLetters.value.match(/[가-힣]/g) || [])];
     if (!characters.length) {
-      return `<div class="${forPrint ? 'print-page' : ''}"><h3>나의 어려운 글자 연습지</h3><div class="worksheet-meta"><span>이름: __________________</span><span>날짜: ______년 ___월 ___일</span></div><p class="worksheet-instruction">분석 결과에서 연습할 글자를 찾지 못했어요. 글씨를 먼저 분석해 주세요.</p></div>`;
+      return sheetPage({ kind: 'weak', title: '나의 어려운 글자 연습지', guide: '검사 결과에서 연습할 글자를 찾으면 여기에 채워져요. 아래 칸에 직접 글자를 적어도 돼요.', body: '<p class="ws-text">연습할 글자가 아직 없어요. ‘쓰기’에서 글씨를 검사하거나 왼쪽 칸에 글자를 적어 주세요.</p>', foot: '또박또박' });
     }
-    const groups = [];
-    for (let index = 0; index < characters.length; index += 7) groups.push(characters.slice(index, index + 7));
-    const pages = groups.map((pageCharacters, pageIndex) => {
-      const pageClass = forPrint ? 'print-page weak-print-page' : 'weak-preview-page';
-      return `<div class="${pageClass}"><h3>나의 어려운 글자 연습지 <small>${pageIndex + 1} / ${groups.length}</small></h3><div class="worksheet-meta"><span>이름: __________________</span><span>날짜: ______년 ___월 ___일</span></div><p class="worksheet-instruction">분석 결과에서 다시 연습하면 좋은 글자예요. 옅은 글씨를 따라 쓴 뒤 빈 사각 칸에 써봐요.</p><div class="weak-letter-groups">${pageCharacters.map((character) => `<section class="weak-letter-section"><div class="weak-letter-heading"><span>연습 글자</span><b>${escapeHTML(character)}</b></div><div class="weak-letter-cells guide-cells"><span class="practice-char-cell guide-square"><i></i><i></i><i></i><i></i><b>${escapeHTML(character)}</b></span></div><div class="weak-letter-cells answer-cells">${Array.from({ length: 4 }, () => '<span class="practice-char-cell"><i></i><i></i><i></i><i></i><b></b></span>').join('')}</div></section>`).join('')}</div><p class="worksheet-preview-foot">내가 연습할 글자: ${pageCharacters.map(escapeHTML).join('　')}</p></div>`;
-    });
-    if (forPrint) return pages.join('');
-    return `${groups.length > 1 ? `<div class="diagnostic-preview-note">연습할 글자가 ${characters.length}개라서 A4 ${groups.length}장으로 나눠 만들어요.</div>` : ''}${pages[0]}`;
-  }
-  const rows = type === 'trace' || type === 'square' ? 0 : 14;
-  const traceLines = type === 'trace' ? (worksheetText.value.trim() || '따라 써 볼 문장을 입력해 주세요.').split(/\n+/).filter(Boolean) : [];
-  const traceChunks = traceLines.flatMap((line) => {
-    const characters = Array.from(line);
-    const chunks = [];
-    for (let index = 0; index < characters.length; index += 16) chunks.push(characters.slice(index, index + 16).join(''));
-    return chunks;
-  });
-  const title = type === 'diagnostic' ? '바른 글씨 진단 연습지' : type === 'weak' ? '나의 어려운 글자 연습지' : type === 'trace' ? '따라 쓰기 연습지' : type === 'square' ? '사각 칸 바른 글씨 공책' : '나만의 글씨 연습지';
-  const attribution = type === 'trace' && selectedContent && selectedContent.author !== '연습 문장'
-    ? `<p class="worksheet-source">${escapeHTML(selectedContent.author)} · 「${escapeHTML(selectedContent.label)}」 · <a href="${selectedContent.source}" target="_blank" rel="noreferrer">위키문헌 원문 ↗</a> · 저작권 보호기간 만료 작품</p>` : '';
-  const createSquareRow = (line, faint = false) => {
-    const characters = Array.from(line || '').slice(0, 16);
-    while (characters.length < 16) characters.push('');
-    const cells = characters.map((character) => {
-      const visible = Boolean(character && !/\s/.test(character));
-      return `<span class="practice-char-cell${faint && visible ? ' guide-square' : ''}${visible ? '' : ' practice-empty-cell'}"><i></i><i></i><i></i><i></i><b>${faint && visible ? escapeHTML(character) : ''}</b></span>`;
+    // 한 글자에 두 줄(17mm 칸 × 9칸): 첫 줄 앞 3칸은 따라 쓰기, 나머지 15칸은 혼자 쓰기. 한 쪽에 6글자.
+    const perPage = 6;
+    const pageCount = Math.ceil(characters.length / perPage);
+    return Array.from({ length: pageCount }, (_, pageIndex) => {
+      const pageCharacters = characters.slice(pageIndex * perPage, (pageIndex + 1) * perPage);
+      const body = pageCharacters.map((character) => `<div class="weak-unit" style="--cell:17mm">
+          <div class="weak-tile"><small>연습 글자</small><b>${escapeHTML(character)}</b></div>
+          <div class="weak-cells">${sheetCellRow([character, character, character], 9, true)}${sheetCellRow([], 9)}</div>
+        </div>`).join('');
+      return sheetPage({
+        kind: 'weak',
+        title: '나의 어려운 글자 연습지',
+        page: pageIndex + 1,
+        pages: pageCount,
+        guide: '연한 글자 세 번을 따라 쓰고, 나머지 칸에 혼자 써요. 획의 순서와 받침 크기를 살펴봐요.',
+        body,
+        foot: `이번 쪽 글자: ${pageCharacters.map(escapeHTML).join(' · ')}`
+      });
     }).join('');
-    return `<div class="practice-square-row">${cells}</div>`;
-  };
-  if (type === 'trace') {
-    const rowsPerPage = 8;
-    const chunks = traceChunks.length ? traceChunks : ['따라 쓸 문장을 입력해 주세요.'];
-    const pageCount = Math.max(1, Math.ceil(chunks.length / rowsPerPage));
-    const pages = Array.from({ length: pageCount }, (_, pageIndex) => {
-      const entries = chunks.slice(pageIndex * rowsPerPage, (pageIndex + 1) * rowsPerPage);
-      while (entries.length < rowsPerPage) entries.push('');
-      const pageClass = forPrint ? 'print-page trace-print-page' : 'trace-print-page';
-      const pageTitle = pageCount > 1 ? `${title} <small>${pageIndex + 1} / ${pageCount}쪽</small>` : title;
-      const markup = entries.map((line) => `<div class="trace-entry">${createSquareRow(line, true)}${createSquareRow('')}</div>`).join('');
-      const sourceSlot = attribution || '<p class="worksheet-source worksheet-source-placeholder" aria-hidden="true"></p>';
-      return `<div class="${pageClass}"><h3>${pageTitle}</h3><div class="worksheet-meta"><span>이름: __________________</span><span>날짜: ______년 ___월 ___일</span></div><p class="worksheet-instruction">옅은 글씨를 보고, 한 글자씩 사각 칸에 따라 쓴 뒤 아래 칸에 혼자 써봐요.</p>${sourceSlot}<div class="trace-practice-content">${markup}</div><p class="worksheet-preview-foot">한 묶음은 한 글자예요 · 옅은 글씨를 따라 쓰고 아래 칸에 다시 써봐요.</p></div>`;
-    });
-    if (forPrint) return pages.join('');
-    return `${pageCount > 1 ? `<div class="diagnostic-preview-note">큰 글씨 칸으로 A4 ${pageCount}장을 만들어요. 현재 미리보기는 첫 장입니다.</div>` : ''}<div class="worksheet-preview trace-preview-page">${pages[0]}</div>`;
   }
-  const squareRatio = squareSizeRatios.includes(Number(squareSizeSelect.value)) ? Number(squareSizeSelect.value) : 1;
-  const baseCellMm = 13;
-  const squareCellPx = Math.round(baseCellMm * (390 / 210) * squareRatio);
-  const squareCellMm = (baseCellMm * squareRatio).toFixed(2);
-  const squareColumns = Math.max(4, Math.floor(186 / (baseCellMm * squareRatio)));
-  const squareRows = Math.max(4, Math.floor(190 / (baseCellMm * squareRatio)));
-  const squareStyle = `--square-cell-px:${squareCellPx}px;--square-cell-mm:${squareCellMm}mm;--square-rows:${squareRows}`;
-  const squareMarkup = type === 'square' ? Array.from({ length: squareRows }, () => `<div class="practice-square-row">${Array.from({ length: squareColumns }, () => '<span class="practice-char-cell"><i></i><i></i><i></i><i></i><b></b></span>').join('')}</div>`).join('') : '';
-  const instruction = type === 'weak' ? '분석 결과에서 다시 연습하면 좋은 글자예요. 옅은 글씨를 따라 쓴 뒤 빈 사각 칸에 써봐요.' : type === 'trace' ? '옅은 글씨를 2×2 사각 묶음마다 따라 쓴 뒤, 아래 칸에 혼자 써봐요.' : type === 'square' ? '2×2 작은 칸 한 묶음에 글자 하나씩, 가운데에 맞춰 써봐요.' : '칸 안에 글씨를 알맞은 크기로 써봐요.';
-  return `<div class="${forPrint ? 'print-page' : ''} ${type === 'square' ? 'square-print-page' : ''}" ${type === 'square' ? `style="${squareStyle}" data-square-ratio="${squareRatio}"` : ''}><h3>${title}</h3><div class="worksheet-meta"><span>이름: __________________</span><span>날짜: ______년 ___월 ___일</span></div><p class="worksheet-instruction">${instruction}</p>${attribution}${worksheetContent(type, value)}${type === 'square' ? `<p class="square-size-note">${squareRatio === 2 ? '가장 큰 4단계' : `${squareSizeRatios.indexOf(squareRatio) + 1}단계`} · 한 글자 칸 ${squareRatio}배</p><div class="square-worksheet-grid">${squareMarkup}</div>` : Array.from({ length: rows }, () => '<div class="worksheet-row"></div>').join('')}<p class="worksheet-preview-foot">또박또박 · 한 글자씩 천천히, 읽기 쉽게 써요.</p></div>`;
+
+  if (type === 'diagnostic') {
+    const syllable = (initialIndex, vowelIndex, finalIndex = 0) => String.fromCharCode(0xac00 + (initialIndex * 21 + vowelIndex) * 28 + finalIndex);
+    const groups = hangulInitials.map((initial, initialIndex) => ({ label: initial, cells: hangulVowels.map((_, vowelIndex) => syllable(initialIndex, vowelIndex)) }));
+    const pageGroups = [groups.slice(0, 5), groups.slice(5, 10), groups.slice(10, 15), groups.slice(15)];
+    const total = pageGroups.length + 1;
+    const unit = (label, cells, rowsCount = 2) => `<div class="diag-unit" style="--cell:17mm">
+        <div class="diag-head"><b>${escapeHTML(label)}</b><span>${cells.map(escapeHTML).join(' ')}</span></div>
+        ${Array.from({ length: rowsCount }, () => sheetCellRow([], 10)).join('')}
+      </div>`;
+    const pages = pageGroups.map((list, index) => sheetPage({
+      kind: 'diagnostic',
+      title: '바른 글씨 기본 진단 연습지',
+      page: index + 1,
+      pages: total,
+      guide: '연한 글자 조합을 보고, 아래 칸에 골라서 크게 써 봐요. 선생님과 함께 어려운 모양을 찾아요.',
+      body: list.map((group) => unit(group.label, group.cells)).join(''),
+      foot: '한글 기본 초성 19자 × 중성 21자 · 받침 27가지 모양'
+    }));
+    const finals = Array.from({ length: 27 }, (_, index) => syllable(0, 0, index + 1));
+    const sentence = '바른 글씨는 읽는 사람을 기분 좋게 합니다.';
+    const pairs = wrapTextToCells(`${sentence} ${practiceFillerText(sentence)}`, 15).slice(0, 6);
+    pages.push(sheetPage({
+      kind: 'diagnostic',
+      title: '바른 글씨 기본 진단 연습지',
+      page: total,
+      pages: total,
+      guide: '받침 글자와 문장을 써 보며 글자 크기와 띄어쓰기를 살펴봐요.',
+      body: `${unit('받침', finals)}<p class="diag-title">문장 따라 쓰기</p>${pairs.map((row) => `<div class="trace-pair" style="--cell:12mm">${sheetCellRow(row, 15, true)}${sheetCellRow([], 15)}</div>`).join('')}`,
+      foot: '한글 기본 초성 19자 × 중성 21자 · 받침 27가지 모양'
+    }));
+    return pages.join('');
+  }
+
+  // 나만의 글씨 연습지: 연습할 내용 상자 + 13mm 줄 공책(가운데 점선)
+  const lineCount = Math.floor((SHEET_BODY.height - 18) / 13);
+  return sheetPage({
+    kind: 'blank',
+    title: '나만의 글씨 연습지',
+    guide: '줄 위에 글씨를 알맞은 크기로 써요. 가운데 점선까지 오는 글자 높이를 맞춰 봐요.',
+    source,
+    body: `<p class="ws-text">${text ? `연습할 내용: ${escapeHTML(text)}` : '내가 쓰고 싶은 글을 자유롭게 써 보세요.'}</p><div class="ws-lines">${Array.from({ length: lineCount }, () => '<div class="sl"></div>').join('')}</div>`,
+    foot: '또박또박 · 한 글자씩 천천히, 읽기 쉽게 써요.'
+  });
 }
+
+// 미리보기: 인쇄할 A4 쪽을 그대로 줄여서 보여 줍니다(미리보기 = 인쇄).
+const worksheetPreviewCaption = document.querySelector('.worksheet-preview-shell .preview-caption');
+function fitWorksheetPreview() {
+  const stack = worksheetPreview.querySelector('.ws-stack');
+  if (!stack) return;
+  const width = worksheetPreview.clientWidth;
+  if (width <= 0) return;
+  // transform으로 줄이고, 줄어든 크기만큼 바깥 상자 높이를 맞춥니다(zoom은 브라우저마다 다르게 계산돼 쓰지 않음).
+  const scale = Math.min(1, width / 794);
+  stack.style.transform = `scale(${scale})`;
+  worksheetPreview.style.height = `${Math.ceil(stack.offsetHeight * scale)}px`;
+}
+new ResizeObserver(fitWorksheetPreview).observe(worksheetPreview);
 
 function refreshWorksheet() {
   const type = worksheetType.value;
@@ -1566,21 +2291,29 @@ function refreshWorksheet() {
   squareSizeField.classList.toggle('hidden', type !== 'square');
   if (type === 'weak' && !weakLetters.value && lastAnalysis?.weakCharacters?.length) weakLetters.value = lastAnalysis.weakCharacters.join('、 ');
   worksheetText.disabled = type === 'diagnostic' || type === 'weak' || worksheetPromptSelect.value !== 'custom';
-  worksheetPreview.innerHTML = buildWorksheetHTML();
+  worksheetPreview.innerHTML = `<div class="ws-stack">${buildWorksheetHTML()}</div>`;
+  const pages = worksheetPreview.querySelectorAll('.ws').length;
+  if (worksheetPreviewCaption) worksheetPreviewCaption.textContent = `A4 미리보기 · ${pages}장 · 인쇄하면 이대로 나와요`;
+  fitWorksheetPreview();
+  syncWorksheetTypeCards();
 }
 
-document.querySelector('#openWorksheet').addEventListener('click', () => {
-  if (lastAnalysis?.weakCharacters?.length) weakLetters.value = lastAnalysis.weakCharacters.join('、 ');
-  refreshWorksheet();
-  worksheetDialog.showModal();
-});
 document.querySelector('#printWeakWorksheet').addEventListener('click', () => {
-  if (!lastAnalysis?.weakCharacters?.length) return showToast('먼저 글씨를 분석해 어려운 글자를 찾아주세요.');
+  if (!lastAnalysis?.weakCharacters?.length) return showToast('먼저 글씨를 검사해 어려운 글자를 찾아 주세요.');
   worksheetType.value = 'weak';
   weakLetters.value = lastAnalysis.weakCharacters.join('、 ');
-  refreshWorksheet();
-  worksheetDialog.showModal();
+  showView('worksheet');
 });
+// 연습지 종류 카드: 숨겨 둔 select와 값을 맞춥니다(인쇄 코드·점검 스크립트는 select 값을 씁니다).
+const worksheetTypeCards = [...document.querySelectorAll('#worksheetTypeCards .type-card')];
+function syncWorksheetTypeCards() {
+  worksheetTypeCards.forEach((card) => card.setAttribute('aria-checked', String(card.dataset.type === worksheetType.value)));
+}
+worksheetTypeCards.forEach((card) => card.addEventListener('click', () => {
+  worksheetType.value = card.dataset.type;
+  if (card.dataset.type === 'weak' && !weakLetters.value && lastAnalysis?.weakCharacters?.length) weakLetters.value = lastAnalysis.weakCharacters.join('、 ');
+  refreshWorksheet();
+}));
 worksheetType.addEventListener('change', refreshWorksheet);
 squareSizeSelect.addEventListener('change', refreshWorksheet);
 weakLetters.addEventListener('input', refreshWorksheet);
@@ -1594,9 +2327,14 @@ worksheetText.addEventListener('input', () => {
   refreshWorksheet();
 });
 document.querySelector('#printWorksheet').addEventListener('click', () => {
-  document.querySelector('#printStage').innerHTML = buildWorksheetHTML({ forPrint: true });
+  document.querySelector('#printStage').innerHTML = buildWorksheetHTML();
   window.print();
 });
+
+// localStorage에서 읽은 값이므로 우리가 만든 data URL 형식일 때만 이미지로 넣습니다.
+function safeReportImage(src, alt) {
+  return /^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(src || '') ? `<img class="report-tablet-image" src="${src}" alt="${escapeHTML(alt)}" />` : '';
+}
 
 function buildReportHTML() {
   const entry = analysisHistory[0] || lastAnalysis;
@@ -1607,21 +2345,22 @@ function buildReportHTML() {
   const tabletEntries = analysisHistory.filter((item) => item.mode === '태블릿 연습').slice(0, 5);
   const timestamp = entry ? new Date(entry.createdAt).toLocaleString('ko-KR', { dateStyle: 'long', timeStyle: 'short' }) : new Date().toLocaleDateString('ko-KR');
   const tabletMarkup = tabletEntries.length
-    ? tabletEntries.map((item) => `<article class="report-tablet-entry"><div class="report-tablet-entry-head"><b>${new Date(item.createdAt).toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' })} · 태블릿 ${item.tabletPage || 1}쪽</b><span>OCR ${item.confidence ?? '—'}${item.confidence == null ? '' : '%'}</span></div><p><b>따라 쓴 글</b> ${escapeHTML(item.targetText || '연습 글 정보 없음')}</p><p><b>읽힌 글</b> ${escapeHTML(item.tabletOcrText || item.text || '글자를 읽지 못했어요.')}</p><div class="report-tablet-metrics"><span>칸 안쪽 획 ${item.tabletBoundaryPercent ?? '—'}%</span><span>목표 칸 채움 ${item.tabletExpectedCellsFilled ? `${item.tabletExpectedCellsFilled}%` : '—'}</span><span>목표 글 일치 ${item.targetMatchPercent ?? '—'}%</span></div>${item.writingImage ? `<img class="report-tablet-image" src="${item.writingImage}" alt="태블릿 연습 필기 이미지" />` : ''}</article>`).join('')
+    ? tabletEntries.map((item) => `<article class="report-tablet-entry"><div class="report-tablet-entry-head"><b>${new Date(item.createdAt).toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' })} · 태블릿 ${item.tabletPage || 1}쪽</b><span>OCR ${item.confidence ?? '—'}${item.confidence == null ? '' : '%'}</span></div><p><b>따라 쓴 글</b> ${escapeHTML(item.targetText || '연습 글 정보 없음')}</p><p><b>읽힌 글</b> ${escapeHTML(item.tabletOcrText || item.text || '글자를 읽지 못했어요.')}</p><div class="report-tablet-metrics"><span>칸 안쪽 획 ${item.tabletBoundaryPercent ?? '—'}%</span><span>목표 칸 채움 ${item.tabletExpectedCellsFilled ? `${item.tabletExpectedCellsFilled}%` : '—'}</span><span>목표 글 일치 ${item.targetMatchPercent ?? '—'}%</span>${item.tabletShape ? `<span>가운데 맞춤 ${item.tabletShape.centered}/${item.tabletShape.total}</span><span>알맞은 크기 ${item.tabletShape.sized}/${item.tabletShape.total}</span>` : ''}</div>${item.tabletShape?.summary ? `<p><b>글자 모양</b> ${escapeHTML(item.tabletShape.summary)}</p>` : ''}${safeReportImage(item.writingImage, '태블릿 연습 필기 이미지')}</article>`).join('')
     : '<p>태블릿 연습을 마치고 OCR 검사를 하면 쓴 글씨와 검사 결과가 여기에 기록됩니다.</p>';
-  return `<div class="${document.querySelector('#printStage').innerHTML ? 'print-report' : ''}"><div class="report-cover"><span class="report-overline">TTOBAK TTOBAK · WRITING REPORT</span><h3>나의 글씨 연습 결과</h3><p>작성일 ${timestamp} · 연습 기록 ${analysisHistory.length}회</p></div><div class="report-stats"><div class="report-stat"><span>최근 읽힘 인식률</span><b>${entry?.confidence ?? '—'}${entry?.confidence == null ? '' : '%'}</b></div><div class="report-stat"><span>누적 분석 횟수</span><b>${analysisHistory.length}회</b></div><div class="report-stat"><span>연습이 필요한 글자</span><b>${weak.length}개</b></div></div><section class="report-section"><h4>최근 글씨 읽기 결과${entry?.mode === '태블릿 연습' ? ' · 태블릿' : ''}</h4><p>${escapeHTML(entry?.text || '아직 분석한 글씨가 없어요. 글씨를 분석하면 결과가 여기에 기록됩니다.')}</p></section><section class="report-section"><h4>맞춤법·문장 피드백</h4><p>${escapeHTML(entry?.spelling || '아직 맞춤법 피드백이 없습니다.')}</p></section><section class="report-section"><h4>태블릿 연습 결과 및 필기 이미지</h4>${tabletMarkup}</section><section class="report-section"><h4>다시 연습해 볼 글자</h4><p>${weak.length ? weak.map(escapeHTML).join('　') : '분석 결과가 쌓이면 연습할 글자를 모아 보여드려요.'}</p></section><section class="report-section"><h4>연습 기록</h4><ul>${analysisHistory.slice(0, 8).map((item) => `<li>${new Date(item.createdAt).toLocaleDateString('ko-KR')} · ${item.mode === '태블릿 연습' ? '태블릿 연습' : 'OCR 분석'} · ${escapeHTML(item.text || '인식된 글자 없음')} · 인식률 ${item.confidence ?? '측정 불가'}${item.confidence == null ? '' : '%'}</li>`).join('') || '<li>아직 기록이 없습니다.</li>'}</ul></section><p class="report-note">인식률은 OCR이 글씨를 읽은 정도이며, 글씨 모양이나 맞춤법 전체를 평가하는 공인 점수가 아닙니다. 태블릿 칸 안쪽 비율과 목표 글자 일치율도 참고값입니다.</p></div>`;
+  return `<div class="${document.querySelector('#printStage').innerHTML ? 'print-report' : ''}"><div class="report-cover"><span class="report-overline">TTOBAK TTOBAK · WRITING REPORT</span><h3>나의 글씨 연습 결과</h3><p>작성일 ${timestamp} · 연습 기록 ${analysisHistory.length}회</p></div><div class="report-stats"><div class="report-stat"><span>최근 읽힘 인식률</span><b>${entry?.confidence ?? '—'}${entry?.confidence == null ? '' : '%'}</b></div><div class="report-stat"><span>누적 분석 횟수</span><b>${analysisHistory.length}회</b></div><div class="report-stat"><span>연습이 필요한 글자</span><b>${weak.length}개</b></div></div><section class="report-section"><h4>최근 글씨 읽기 결과${entry?.mode === '태블릿 연습' ? ' · 태블릿' : ''}</h4><p>${escapeHTML(entry?.text || '아직 분석한 글씨가 없어요. 글씨를 분석하면 결과가 여기에 기록됩니다.')}</p>${entry?.mode === '태블릿 연습' ? '' : safeReportImage(entry?.writingImage, '분석한 손글씨 이미지')}</section><section class="report-section"><h4>맞춤법·문장 피드백</h4><p>${escapeHTML(entry?.spelling || '아직 맞춤법 피드백이 없습니다.')}</p></section><section class="report-section"><h4>태블릿 연습 결과 및 필기 이미지</h4>${tabletMarkup}</section><section class="report-section"><h4>다시 연습해 볼 글자</h4><p>${weak.length ? weak.map(escapeHTML).join('　') : '분석 결과가 쌓이면 연습할 글자를 모아 보여드려요.'}</p></section><section class="report-section"><h4>연습 기록</h4><ul>${analysisHistory.slice(0, 8).map((item) => `<li>${new Date(item.createdAt).toLocaleDateString('ko-KR')} · ${item.mode === '태블릿 연습' ? '태블릿 연습' : 'OCR 분석'} · ${escapeHTML(item.text || '인식된 글자 없음')} · 인식률 ${item.confidence ?? '측정 불가'}${item.confidence == null ? '' : '%'}</li>`).join('') || '<li>아직 기록이 없습니다.</li>'}</ul></section>${typeof window.challengeReportHTML === 'function' ? window.challengeReportHTML() : ''}<p class="report-note">인식률은 OCR이 글씨를 읽은 정도이며, 글씨 모양이나 맞춤법 전체를 평가하는 공인 점수가 아닙니다. 태블릿 칸 안쪽 비율과 목표 글자 일치율, 바른 글씨 도전 점수도 연습을 돕는 참고값입니다.</p></div>`;
 }
 
 function refreshReport() {
   document.querySelector('#reportPreview').innerHTML = buildReportHTML();
 }
-document.querySelector('#openReport').addEventListener('click', () => {
-  refreshReport();
-  document.querySelector('#reportDialog').showModal();
-});
 document.querySelector('#printReport').addEventListener('click', () => {
   document.querySelector('#printStage').innerHTML = `<div class="print-page print-report">${buildReportHTML()}</div>`;
   window.print();
+});
+
+// 인쇄가 끝나면 인쇄용 내용을 비워, 다음 미리보기·인쇄에 이전 용지가 섞이지 않게 합니다.
+window.addEventListener('afterprint', () => {
+  document.querySelector('#printStage').innerHTML = '';
 });
 
 document.querySelectorAll('[data-close-dialog]').forEach((button) => {
@@ -1643,8 +2382,11 @@ document.querySelectorAll('.sample-card').forEach((button) => {
       const response = await fetch(`/ai-images/${sampleFiles[id]}`);
       if (!response.ok) throw new Error('샘플을 불러오지 못했어요.');
       const blob = await response.blob();
+      document.querySelector('#settingsDialog').close();
+      showView('write');
       loadImage(new File([blob], sampleFiles[id], { type: 'image/png' }));
       document.querySelector('#practicePrompt').textContent = sampleSentences[id];
+      syncPromptSelect();
       window.scrollTo({ top: 0, behavior: 'smooth' });
       showToast('테스트용 손글씨 샘플을 불러왔어요.');
     } catch (error) {
@@ -1742,11 +2484,138 @@ benchmarkButton.addEventListener('click', async () => {
   }
 });
 
+// ---------- 화면(탭) 전환: 쓰기 · 도전 · 연습지 · 기록 ----------
+const VIEW_TITLES = { write: '쓰고 검사받기', challenge: '바른 글씨 도전', worksheet: '연습지 만들기', records: '내 기록' };
+let currentView = 'write';
+function showView(name, { scroll = false } = {}) {
+  const view = Object.hasOwn(VIEW_TITLES, name) ? name : 'write';
+  currentView = view;
+  document.querySelectorAll('.view').forEach((panel) => { panel.hidden = panel.dataset.view !== view; });
+  document.querySelectorAll('.main-nav [data-nav]').forEach((link) => {
+    if (link.dataset.nav === view) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  });
+  if (location.hash !== `#${view}`) history.replaceState(null, '', `#${view}`);
+  document.title = `또박또박 — ${VIEW_TITLES[view]}`;
+  if (view === 'write') requestAnimationFrame(() => resizeCanvas(true));
+  if (view === 'worksheet') refreshWorksheet();
+  if (view === 'records') {
+    refreshReport();
+    window.renderChallengeBadges?.();
+  }
+  if (view === 'challenge') window.onChallengeViewShown?.();
+  if (scroll) window.scrollTo({ top: 0 });
+}
+document.querySelectorAll('[data-nav]').forEach((link) => link.addEventListener('click', (event) => {
+  event.preventDefault();
+  const view = link.dataset.nav;
+  // 뒤로 가기 버튼으로 앞 화면에 돌아갈 수 있게 기록을 남깁니다.
+  if (location.hash !== `#${view}`) history.pushState(null, '', `#${view}`);
+  showView(view, { scroll: true });
+}));
+window.addEventListener('popstate', () => showView(location.hash.slice(1)));
+
+// ---------- 설정 ----------
+const settingsDialog = document.querySelector('#settingsDialog');
+function openSettings() {
+  updatePenUI();
+  settingsDialog.showModal();
+}
+document.querySelector('#openSettings').addEventListener('click', openSettings);
+document.querySelector('#penModeBadge').addEventListener('click', openSettings);
+document.querySelector('#penModeSelect').addEventListener('change', (event) => {
+  penSettings.mode = event.target.value;
+  localStorage.setItem('ttoBakPenMode', penSettings.mode);
+  penOnly = penSettings.mode === 'on' || (penSettings.mode === 'auto' && localStorage.getItem('ttoBakPenSeen') === '1');
+  updatePenUI();
+  showToast(penOnly ? '펜 전용 모드를 켰어요. 손가락·손바닥 터치로는 써지지 않아요.' : penSettings.mode === 'auto' ? '펜이 닿으면 펜 전용 모드가 자동으로 켜져요.' : '펜 전용 모드를 껐어요. 손가락으로도 쓸 수 있어요.');
+});
+document.querySelector('#penPressureToggle').addEventListener('change', (event) => {
+  penSettings.pressure = event.target.checked;
+  localStorage.setItem('ttoBakPenPressure', penSettings.pressure ? 'on' : 'off');
+});
+// 바깥(어두운 배경)을 누르면 설정·카메라 창을 닫습니다.
+[settingsDialog, cameraDialog].forEach((dialog) => dialog.addEventListener('click', (event) => {
+  if (event.target === dialog) dialog.close();
+}));
+updatePenUI();
+
+// ---------- 따라 쓸 문장 바꾸기 ----------
+const promptSelect = document.querySelector('#promptSelect');
+const promptElement = document.querySelector('#practicePrompt');
+const extraPromptSentences = ['하늘이 맑고 푸릅니다.', '나무에 작은 새가 앉았어요.', '바른 글씨는 마음을 전해요.', '오늘도 즐겁게 공부해요.', '맛있는 김치찌개를 먹었다.'];
+const promptChoices = [
+  ...Object.values(practiceContents).filter((item) => item.author === '연습 문장').map((item) => item.text),
+  ...extraPromptSentences
+];
+function populatePromptSelect() {
+  promptSelect.replaceChildren(new Option('문장 바꾸기', ''));
+  promptChoices.forEach((text) => promptSelect.append(new Option(text, text)));
+  promptSelect.append(new Option('직접 쓰기…', 'custom'));
+}
+function syncPromptSelect() {
+  const current = promptElement.textContent.trim();
+  promptSelect.value = promptChoices.includes(current) && !practicingCharacter ? current : '';
+}
+function setPracticePrompt(text) {
+  promptElement.textContent = text;
+  practicingCharacter = false;
+  document.querySelector('#practiceGuideOverlay').classList.add('hidden');
+  syncPromptSelect();
+}
+function finishPromptEditing() {
+  if (promptElement.contentEditable !== 'true') return;
+  promptElement.contentEditable = 'false';
+  const text = promptElement.textContent.replace(/\s+/g, ' ').trim().slice(0, 80);
+  setPracticePrompt(text || promptElement.dataset.previous || '봄이 오면 꽃이 핍니다.');
+}
+promptSelect.addEventListener('change', () => {
+  if (promptSelect.value === 'custom') {
+    promptElement.dataset.previous = promptElement.textContent;
+    practicingCharacter = false;
+    document.querySelector('#practiceGuideOverlay').classList.add('hidden');
+    promptElement.contentEditable = 'true';
+    promptElement.focus();
+    const range = document.createRange();
+    range.selectNodeContents(promptElement);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    showToast('따라 쓸 문장을 고친 뒤 Enter를 누르세요.');
+    promptSelect.value = '';
+    return;
+  }
+  if (promptSelect.value) setPracticePrompt(promptSelect.value);
+});
+promptElement.addEventListener('keydown', (event) => {
+  if (promptElement.contentEditable === 'true' && event.key === 'Enter') {
+    event.preventDefault();
+    promptElement.blur();
+  }
+});
+promptElement.addEventListener('blur', finishPromptEditing);
+// 따라 쓸 문장 길이에 맞춰 카드 모양을 바꿉니다(긴 문장은 작게, 3줄 접기).
+const promptCard = document.querySelector('.prompt-card');
+function updatePromptLength() {
+  const long = promptElement.textContent.trim().length > 24;
+  promptCard.classList.toggle('long', long);
+  if (!long) promptCard.classList.remove('expanded');
+  promptElement.title = long ? '눌러서 문장 전체 보기' : '';
+}
+new MutationObserver(updatePromptLength).observe(promptElement, { childList: true, characterData: true, subtree: true });
+promptElement.addEventListener('click', () => {
+  if (promptCard.classList.contains('long') && promptElement.contentEditable !== 'true') promptCard.classList.toggle('expanded');
+});
+populatePromptSelect();
+syncPromptSelect();
+updatePromptLength();
+
 let resizeTimer;
 window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => resizeCanvas(true), 100);
 });
-resizeCanvas(false);
 worksheetText.value = practiceContents[worksheetPromptSelect.value]?.text || '봄이 오면 꽃이 핍니다.';
+worksheetType.value = 'square';
+showView(location.hash.slice(1) || 'write');
+resizeCanvas(false);
 refreshWorksheet();
