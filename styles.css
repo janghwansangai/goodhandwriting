@@ -59,8 +59,8 @@ button:focus-visible,a:focus-visible,label:focus-visible,select:focus-visible,te
 .diagnostic-preview-page .diagnostic-syllables{justify-content:flex-start;gap:3px;overflow:hidden;font-size:8px;color:#c4d1c3}
 .diagnostic-preview-page .diagnostic-syllables>span:first-child{flex:none;width:18px;font-size:10px}
 .diagnostic-practice-label{display:block;margin:4px 0 3px;color:#89978b;font-size:8px}
-.diagnostic-writing-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));grid-auto-rows:34px;gap:3px;max-width:100%}
-.diagnostic-writing-cell{position:relative;display:block;min-width:0;border:1.2px solid #91aa93;border-radius:2px}
+.diagnostic-writing-grid{display:grid;grid-template-columns:repeat(5,34px);grid-auto-rows:34px;gap:3px;width:max-content;max-width:100%}
+.diagnostic-writing-cell{position:relative;display:block;width:34px;height:34px;min-width:34px;aspect-ratio:1/1;box-sizing:border-box;border:1.2px solid #91aa93;border-radius:2px}
 .diagnostic-writing-cell i{position:absolute;display:block;background:#e8eee7}
 .diagnostic-writing-cell i:nth-child(1),.diagnostic-writing-cell i:nth-child(2){top:0;bottom:0;width:1px;left:50%}
 .diagnostic-writing-cell i:nth-child(3),.diagnostic-writing-cell i:nth-child(4){left:0;right:0;height:1px;top:50%}
@@ -77,8 +77,8 @@ button:focus-visible,a:focus-visible,label:focus-visible,select:focus-visible,te
   #printStage .diagnostic-print-page .diagnostic-syllables{gap:1mm;padding:1mm 0;font-size:8pt;line-height:5mm;white-space:nowrap}
   #printStage .diagnostic-print-page .diagnostic-syllables>span:first-child{width:8mm;font-size:9pt}
   #printStage .diagnostic-practice-label{margin:.6mm 0;font-size:7pt;line-height:3mm}
-  #printStage .diagnostic-writing-grid{grid-template-columns:repeat(5,minmax(0,1fr));grid-auto-rows:17mm;gap:1mm}
-  #printStage .diagnostic-writing-cell{border:.35mm solid #91aa93}
+  #printStage .diagnostic-writing-grid{grid-template-columns:repeat(5,17mm);grid-auto-rows:17mm;gap:1mm;width:max-content;max-width:100%}
+  #printStage .diagnostic-writing-cell{width:17mm;height:17mm;min-width:17mm;aspect-ratio:1/1;border:.35mm solid #91aa93}
   #printStage .diagnostic-writing-cell i:nth-child(1),#printStage .diagnostic-writing-cell i:nth-child(2){width:.2mm;background:#e8eee7}
   #printStage .diagnostic-writing-cell i:nth-child(3),#printStage .diagnostic-writing-cell i:nth-child(4){height:.2mm;background:#e8eee7}
   #printStage .diagnostic-final-title{margin:2mm 0 1mm;font-size:10pt}
