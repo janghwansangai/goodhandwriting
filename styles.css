@@ -42,7 +42,7 @@ button:focus-visible,a:focus-visible,label:focus-visible,select:focus-visible,te
 .tablet-extra-picks{flex:1 0 100%;min-width:0;padding:6px 8px;border:1px solid #e5ebe3;border-radius:8px;background:#f9fbf7}.tablet-extra-picks summary{color:#598063;font-size:9px;font-weight:700;cursor:pointer}.tablet-extra-pick-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.tablet-extra-pick{min-height:30px;padding:0 9px;border:1px solid #e0e9dd;border-radius:7px;background:#fff;color:#627564;font-size:8px;cursor:pointer}.tablet-extra-pick:hover,.tablet-extra-pick:focus-visible{border-color:#8db591;background:#eff6ed}
 @media(max-width:700px){.tablet-practice-controls select{flex:1 1 48%;max-width:none;min-width:130px}.tablet-practice-controls textarea{flex:1 1 100%;max-width:none}.tablet-page-controls{margin-left:auto}}
 @media(max-width:700px){.tablet-extra-picks{order:5}.tablet-extra-pick-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));max-height:150px;overflow:auto}.tablet-extra-pick{text-align:left}}
-@media(max-width:700px){.square-size-field{grid-template-columns:1fr 1fr;gap:7px}.square-size-field label{grid-column:1/-1}.square-size-field small{grid-column:1/-1}.result-content{padding-top:14px}.recognized-text{font-size:15px;line-height:1.8}.proofread-comparison{gap:8px}.proofread-comparison>div{padding:10px}.proofread-comparison>div>span{font-size:9px}.proofread-comparison p{font-size:13px;line-height:1.7}.proofread-comparison>small{font-size:9px}.proofread-comparison #applyCorrection{min-height:36px;font-size:10px}.spelling-box{padding:11px}.report-tablet-entry{padding:10px}.report-tablet-entry>p{font-size:10px}.report-tablet-metrics span{font-size:8px}}
+@media(max-width:700px){.worksheet-preview:has(>.square-print-page){width:min(100%,360px)}.worksheet-preview>.square-print-page{grid-template-rows:17px 19px 16px 25px 11px minmax(0,1fr) 11px;row-gap:2px}.square-size-field{grid-template-columns:1fr 1fr;gap:7px}.square-size-field label{grid-column:1/-1}.square-size-field small{grid-column:1/-1}.result-content{padding-top:14px}.recognized-text{font-size:15px;line-height:1.8}.proofread-comparison{gap:8px}.proofread-comparison>div{padding:10px}.proofread-comparison>div>span{font-size:9px}.proofread-comparison p{font-size:13px;line-height:1.7}.proofread-comparison>small{font-size:9px}.proofread-comparison #applyCorrection{min-height:36px;font-size:10px}.spelling-box{padding:11px}.report-tablet-entry{padding:10px}.report-tablet-entry>p{font-size:10px}.report-tablet-metrics span{font-size:8px}}
 @media print{.square-print-page .square-worksheet-grid .practice-char-cell{width:var(--square-cell-mm,17mm);height:var(--square-cell-mm,17mm);border:.5mm solid #91aa93}.square-print-page .square-worksheet-grid .practice-square-row{min-height:var(--square-cell-mm,17mm);height:var(--square-cell-mm,17mm)}.square-print-page .square-size-note{margin:0 0 2mm;font-size:7pt}}
 /* 배율은 칸 사이 간격이 아니라 각 글자 칸 자체의 한 변에 적용합니다. */
 @media screen{
@@ -52,6 +52,31 @@ button:focus-visible,a:focus-visible,label:focus-visible,select:focus-visible,te
 @media print{
   #printStage .square-print-page .square-worksheet-grid .practice-char-cell{width:var(--square-cell-mm,17mm)!important;height:var(--square-cell-mm,17mm)!important;flex:0 0 var(--square-cell-mm,17mm)!important}
   #printStage .square-print-page .square-worksheet-grid .practice-square-row{height:var(--square-cell-mm,17mm)!important;min-height:var(--square-cell-mm,17mm)!important;gap:0!important}
+}
+.worksheet-preview:has(>.square-print-page){width:min(100%,390px);height:auto;min-height:0;aspect-ratio:210/297;padding:0;overflow:hidden}
+.worksheet-preview>.square-print-page{box-sizing:border-box;width:100%;height:100%;min-height:0;aspect-ratio:210/297;padding:4.2% 6.2%;overflow:hidden;display:grid;grid-template-rows:18px 22px 18px 30px 12px minmax(0,1fr) 12px;row-gap:3px}
+.worksheet-preview>.square-print-page h3{margin:0;align-self:center;font-size:13px}
+.worksheet-preview>.square-print-page .worksheet-meta{padding:3px 0;min-height:0;font-size:7px}
+.worksheet-preview>.square-print-page .worksheet-instruction{margin:0;font-size:7px;line-height:1.4}
+.worksheet-preview>.square-print-page .worksheet-content{margin:0;padding:7px;min-height:0;overflow:hidden}
+.worksheet-preview>.square-print-page .worksheet-content p{font-size:8px;line-height:1.4}
+.worksheet-preview>.square-print-page .square-size-note{margin:0;font-size:7px;align-self:center}
+.worksheet-preview>.square-print-page .square-worksheet-grid{width:max-content;max-width:100%;height:max-content;max-height:100%;margin:0 auto;overflow:hidden;align-self:start}
+.worksheet-preview>.square-print-page .square-worksheet-grid .practice-square-row{display:flex;width:max-content;max-width:100%;justify-content:flex-start!important;height:var(--square-cell-px,24px)!important;min-height:var(--square-cell-px,24px)!important;max-height:var(--square-cell-px,24px)!important;gap:0!important;overflow:hidden}
+.worksheet-preview>.square-print-page .square-worksheet-grid .practice-char-cell{width:var(--square-cell-px,24px)!important;height:var(--square-cell-px,24px)!important;min-width:var(--square-cell-px,24px)!important;max-width:var(--square-cell-px,24px)!important;flex:0 0 var(--square-cell-px,24px)!important}
+.worksheet-preview>.square-print-page .worksheet-preview-foot{margin:0;padding:0;font-size:7px;align-self:end}
+@media print{
+  #printStage .square-print-page{box-sizing:border-box!important;display:grid!important;width:210mm!important;height:297mm!important;min-height:297mm!important;max-height:297mm!important;padding:8mm 12mm 7mm!important;overflow:hidden!important;break-after:page;page-break-after:always;grid-template-rows:8mm 8mm 7mm 13mm 5mm 1fr 6mm;row-gap:1mm;}
+  #printStage .square-print-page h3{margin:0;align-self:center;font-size:14pt}
+  #printStage .square-print-page .worksheet-meta{box-sizing:border-box;height:8mm;min-height:8mm;margin:0;padding:1mm 0;font-size:8pt}
+  #printStage .square-print-page .worksheet-instruction{height:7mm;min-height:7mm;margin:0;overflow:hidden;font-size:8pt;line-height:3.5mm}
+  #printStage .square-print-page .worksheet-content{box-sizing:border-box;height:13mm;min-height:13mm;max-height:13mm;margin:0;padding:2mm 3mm;overflow:hidden}
+  #printStage .square-print-page .worksheet-content p{margin:0;font-size:9pt;line-height:4mm}
+  #printStage .square-print-page .square-size-note{height:5mm;margin:0;font-size:7pt;line-height:5mm;text-align:center}
+  #printStage .square-print-page .square-worksheet-grid{box-sizing:border-box;width:max-content;max-width:100%;height:max-content;max-height:190mm;margin:0 auto;overflow:hidden;align-self:start}
+  #printStage .square-print-page .square-worksheet-grid .practice-square-row{display:flex;width:max-content;max-width:100%;height:var(--square-cell-mm,13mm)!important;min-height:var(--square-cell-mm,13mm)!important;max-height:var(--square-cell-mm,13mm)!important;gap:0!important;overflow:hidden}
+  #printStage .square-print-page .square-worksheet-grid .practice-char-cell{width:var(--square-cell-mm,13mm)!important;height:var(--square-cell-mm,13mm)!important;min-width:var(--square-cell-mm,13mm)!important;max-width:var(--square-cell-mm,13mm)!important;flex:0 0 var(--square-cell-mm,13mm)!important}
+  #printStage .square-print-page .worksheet-preview-foot{height:6mm;margin:0;padding:0;font-size:7pt;line-height:6mm}
 }
 
 /* 진단 용지: 각 초성별로 큰 직접 쓰기 칸을 충분히 제공합니다. */

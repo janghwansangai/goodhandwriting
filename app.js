@@ -1553,9 +1553,9 @@ function buildWorksheetHTML({ forPrint = false } = {}) {
   const baseCellMm = 13;
   const squareCellPx = Math.round(baseCellMm * (390 / 210) * squareRatio);
   const squareCellMm = (baseCellMm * squareRatio).toFixed(2);
-  const squareColumns = Math.max(4, Math.floor(182 / (baseCellMm * squareRatio)));
-  const squareRows = Math.max(4, Math.floor(247 / (baseCellMm * squareRatio)));
-  const squareStyle = `--square-cell-px:${squareCellPx}px;--square-cell-mm:${squareCellMm}mm`;
+  const squareColumns = Math.max(4, Math.floor(186 / (baseCellMm * squareRatio)));
+  const squareRows = Math.max(4, Math.floor(190 / (baseCellMm * squareRatio)));
+  const squareStyle = `--square-cell-px:${squareCellPx}px;--square-cell-mm:${squareCellMm}mm;--square-rows:${squareRows}`;
   const squareMarkup = type === 'square' ? Array.from({ length: squareRows }, () => `<div class="practice-square-row">${Array.from({ length: squareColumns }, () => '<span class="practice-char-cell"><i></i><i></i><i></i><i></i><b></b></span>').join('')}</div>`).join('') : '';
   const instruction = type === 'weak' ? '분석 결과에서 다시 연습하면 좋은 글자예요. 옅은 글씨를 따라 쓴 뒤 빈 사각 칸에 써봐요.' : type === 'trace' ? '옅은 글씨를 2×2 사각 묶음마다 따라 쓴 뒤, 아래 칸에 혼자 써봐요.' : type === 'square' ? '2×2 작은 칸 한 묶음에 글자 하나씩, 가운데에 맞춰 써봐요.' : '칸 안에 글씨를 알맞은 크기로 써봐요.';
   return `<div class="${forPrint ? 'print-page' : ''} ${type === 'square' ? 'square-print-page' : ''}" ${type === 'square' ? `style="${squareStyle}" data-square-ratio="${squareRatio}"` : ''}><h3>${title}</h3><div class="worksheet-meta"><span>이름: __________________</span><span>날짜: ______년 ___월 ___일</span></div><p class="worksheet-instruction">${instruction}</p>${attribution}${worksheetContent(type, value)}${type === 'square' ? `<p class="square-size-note">${squareRatio === 2 ? '가장 큰 4단계' : `${squareSizeRatios.indexOf(squareRatio) + 1}단계`} · 한 글자 칸 ${squareRatio}배</p><div class="square-worksheet-grid">${squareMarkup}</div>` : Array.from({ length: rows }, () => '<div class="worksheet-row"></div>').join('')}<p class="worksheet-preview-foot">또박또박 · 한 글자씩 천천히, 읽기 쉽게 써요.</p></div>`;
