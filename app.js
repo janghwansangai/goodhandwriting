@@ -721,8 +721,8 @@ function getTabletLayout() {
   const height = Math.max(180, rect.height);
   const columns = Math.max(6, Math.min(22, Math.floor((width - 40) / 50)));
   const cellSize = Math.max(30, Math.min(56, Math.floor((width - 32) / columns)));
-  const rowGap = 6;
-  const pairHeight = cellSize * 2 + rowGap;
+  const rowGap = 8;
+  const pairHeight = cellSize + rowGap;
   const rowsPerPage = Math.max(1, Math.floor((height - 34) / pairHeight));
   const startX = Math.max(12, (width - columns * cellSize) / 2);
   const startY = Math.max(14, (height - rowsPerPage * pairHeight) / 2);
@@ -735,7 +735,11 @@ function makeTabletPages(text, columns, rowsPerPage) {
   const pages = [];
   for (let index = 0; index < lines.length; index += rowsPerPage) {
     const page = lines.slice(index, index + rowsPerPage);
-    while (page.length < rowsPerPage) page.push(sourceLines[page.length % sourceLines.length]);
+    let repeatIndex = 0;
+    while (page.length < rowsPerPage) {
+      page.push(sourceLines[(index + repeatIndex) % sourceLines.length]);
+      repeatIndex += 1;
+    }
     pages.push(page);
   }
   return pages.length ? pages : [['']];
@@ -760,7 +764,7 @@ function drawTabletStroke(ctx, stroke, width, height, lineWidth = 3.5) {
 }
 
 function drawPracticeGrid(ctx, layout, lines, guideContext = null) {
-  const { width, height, cellSize, columns, rowGap, pairHeight } = layout;
+  const { width, height, cellSize, columns, pairHeight } = layout;
   ctx.fillStyle = '#fffefa';
   ctx.fillRect(0, 0, width, height);
   const innerLine = '#e8eee7';
@@ -772,27 +776,23 @@ function drawPracticeGrid(ctx, layout, lines, guideContext = null) {
   tabletLayout.answerBands = [];
   tabletLayout.expectedCells = [];
   lines.forEach((line, lineIndex) => {
-    const pairY = startY + lineIndex * pairHeight;
-    const guideY = pairY;
-    const answerY = pairY + cellSize + rowGap;
+    const guideY = startY + lineIndex * pairHeight;
     const characters = Array.from(line);
     for (let column = 0; column < columns; column += 1) {
       const x = startX + column * cellSize;
-      [guideY, answerY].forEach((y) => {
-        ctx.lineWidth = Math.max(1, cellSize * 0.018);
-        ctx.strokeStyle = innerLine;
-        ctx.beginPath();
-        ctx.moveTo(x + cellSize / 2, y);
-        ctx.lineTo(x + cellSize / 2, y + cellSize);
-        ctx.moveTo(x, y + cellSize / 2);
-        ctx.lineTo(x + cellSize, y + cellSize / 2);
-        ctx.stroke();
-        ctx.lineWidth = Math.max(1.2, cellSize * 0.035);
-        ctx.strokeStyle = outerLine;
-        ctx.strokeRect(x, y, cellSize, cellSize);
-      });
+      ctx.lineWidth = Math.max(1, cellSize * 0.018);
+      ctx.strokeStyle = innerLine;
+      ctx.beginPath();
+      ctx.moveTo(x + cellSize / 2, guideY);
+      ctx.lineTo(x + cellSize / 2, guideY + cellSize);
+      ctx.moveTo(x, guideY + cellSize / 2);
+      ctx.lineTo(x + cellSize, guideY + cellSize / 2);
+      ctx.stroke();
+      ctx.lineWidth = Math.max(1.2, cellSize * 0.035);
+      ctx.strokeStyle = outerLine;
+      ctx.strokeRect(x, guideY, cellSize, cellSize);
       if (characters[column]) {
-        const cell = { left: x, right: x + cellSize, top: answerY, bottom: answerY + cellSize, column, lineIndex, character: characters[column] };
+        const cell = { left: x, right: x + cellSize, top: guideY, bottom: guideY + cellSize, column, lineIndex, character: characters[column] };
         tabletLayout.answerBands.push(cell);
         if (!/\s/.test(characters[column])) tabletLayout.expectedCells.push(cell);
         if (guideContext) {
@@ -806,7 +806,7 @@ function drawPracticeGrid(ctx, layout, lines, guideContext = null) {
           guideContext.restore();
         }
       } else {
-        tabletLayout.answerBands.push({ left: x, right: x + cellSize, top: answerY, bottom: answerY + cellSize, column, lineIndex, character: '' });
+        tabletLayout.answerBands.push({ left: x, right: x + cellSize, top: guideY, bottom: guideY + cellSize, column, lineIndex, character: '' });
       }
     }
   });
@@ -816,7 +816,7 @@ function drawPracticeGrid(ctx, layout, lines, guideContext = null) {
     guideContext.font = '10px "Noto Sans KR", sans-serif';
     guideContext.textAlign = 'right';
     guideContext.textBaseline = 'alphabetic';
-    guideContext.fillText('2×2 작은 칸 한 묶음에 한 글자 · 옅은 칸은 보고 쓰기, 아래 칸은 혼자 쓰기', width - 16, height - 10);
+    guideContext.fillText('옅은 글씨 위에 그대로 겹쳐 써보세요 · 한 칸에 한 글자', width - 16, height - 10);
     guideContext.restore();
   }
 }
@@ -898,7 +898,7 @@ function updateTabletBoundaryFeedback() {
   const strokesForPage = tabletStrokesByPage[tabletPageIndex] || [];
   const points = strokesForPage.flatMap((stroke) => sampleTabletStroke(stroke, tabletLayout?.width || 1, tabletLayout?.height || 1));
   if (!points.length || !tabletLayout?.answerBands?.length) {
-    tabletBoundaryFeedback.textContent = '글씨를 쓰면 칸 경계를 바로 확인해요.';
+    tabletBoundaryFeedback.textContent = '옅은 글씨 위에 겹쳐 쓰면 칸 경계를 확인해요.';
     return;
   }
   const measure = tabletWritingMeasure();
@@ -918,8 +918,7 @@ function updateTabletBoundaryFeedback() {
     const lineIndex = Math.floor((y - tabletLayout.startY) / tabletLayout.pairHeight);
     if (lineIndex < 0 || lineIndex >= (tabletPages[tabletPageIndex] || []).length) continue;
     const lineTop = tabletLayout.startY + lineIndex * tabletLayout.pairHeight;
-    const answerTop = lineTop + tabletLayout.cellSize + tabletLayout.rowGap;
-    if (y < answerTop + margin || y > answerTop + tabletLayout.cellSize - margin) continue;
+    if (y < lineTop + margin || y > lineTop + tabletLayout.cellSize - margin) continue;
     const column = Math.floor((x - tabletLayout.startX) / tabletLayout.cellSize);
     const cell = cellsByPosition.get(`${lineIndex}:${column}`);
     if (!cell || x < cell.left + margin || x > cell.right - margin) continue;
@@ -1149,7 +1148,7 @@ function openTabletPractice() {
   tabletPageIndex = 0;
   tabletStrokesByPage = [];
   tabletSessionId = `tablet-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  tabletOcrFeedback.textContent = '글씨를 쓰면 OCR 결과와 목표 글자를 비교해요.';
+  tabletOcrFeedback.textContent = '옅은 글씨 위에 겹쳐 쓰면 OCR 결과와 비교해요.';
   tabletConfidence.textContent = '읽힘 —';
   tabletDialog.showModal();
   requestAnimationFrame(() => {
@@ -1171,7 +1170,7 @@ tabletTextInput.addEventListener('input', () => {
   tabletPageIndex = 0;
   tabletStrokesByPage = [];
   tabletSessionId = `tablet-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  tabletOcrFeedback.textContent = '연습할 글이 바뀌었어요. 첫 페이지부터 다시 써주세요.';
+  tabletOcrFeedback.textContent = '옅은 글씨 위에 겹쳐 써보세요.';
   tabletConfidence.textContent = '읽힘 —';
   renderTabletPractice();
 });
@@ -1452,7 +1451,7 @@ function setTabletContent(value) {
   tabletPageIndex = 0;
   tabletStrokesByPage = [];
   tabletSessionId = `tablet-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  tabletOcrFeedback.textContent = '연습할 글이 바뀌었어요. 새 페이지에서 써보세요.';
+  tabletOcrFeedback.textContent = '옅은 글씨 위에 겹쳐 써보세요.';
   tabletConfidence.textContent = '읽힘 —';
   renderTabletPractice();
 }
