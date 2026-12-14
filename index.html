@@ -38,8 +38,10 @@
                 <div class="prompt-text">
                   <span class="eyebrow">따라 쓸 문장</span>
                   <p id="practicePrompt">봄이 오면 꽃이 핍니다.</p>
+                  <button id="promptMore" class="link-button prompt-more" type="button" aria-controls="practicePrompt" aria-expanded="false" hidden>전체 보기</button>
                 </div>
                 <div class="prompt-actions">
+                  <button class="icon-button soft prompt-save" id="savePromptButton" type="button" aria-pressed="false" aria-label="내 문장에 저장" title="내 문장에 저장" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-6-4.5L6 21Z"/></svg></button>
                   <button class="icon-button soft" id="speakPrompt" type="button" aria-label="문장 소리로 듣기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h4l5 4V6l-5 4H4Z"/><path d="M16 9a4 4 0 0 1 0 6m2.5-8.5a7.5 7.5 0 0 1 0 11"/></svg></button>
                   <label class="select-chip"><span class="visually-hidden">문장 바꾸기</span><select id="promptSelect" aria-label="따라 쓸 문장 바꾸기"></select></label>
                 </div>
@@ -151,8 +153,9 @@
               <div id="challengeList" class="challenge-list" role="radiogroup" aria-label="도전 문장"></div>
               <details class="challenge-custom">
                 <summary>직접 문장 만들기</summary>
+                <label class="challenge-my-pick hidden" id="challengeMyField"><span>내 문장에서 고르기</span><select id="challengeMySelect"></select></label>
                 <textarea id="challengeCustomText" rows="2" maxlength="96" placeholder="도전할 문장을 써 주세요. 한 줄에 12칸까지 들어가요."></textarea>
-                <button id="challengeCustomApply" class="btn soft small" type="button">이 문장으로 도전</button>
+                <div class="challenge-custom-actions"><button id="challengeCustomApply" class="btn soft small" type="button">이 문장으로 도전</button><button id="challengeCustomSave" class="btn ghost small" type="button">내 문장에 저장</button></div>
               </details>
             </section>
             <section class="card challenge-do" aria-labelledby="challengeDoTitle">
@@ -198,13 +201,25 @@
               <select id="worksheetType" class="visually-hidden" aria-hidden="true" tabindex="-1"><option value="blank">빈용지 · 자유롭게 쓰기</option><option value="square">사각 칸 공책 · 바른 글씨</option><option value="trace">따라쓰기 · 옅은 글씨 + 사각 칸</option><option value="diagnostic">바른 글씨 진단용 · 기본 자모</option><option value="weak">어려운 글자만 연습</option></select>
               <div id="squareSizeField" class="field hidden"><label for="squareSizeSelect">칸 크기</label><select id="squareSizeSelect"><option value="1">1단계 · 기본</option><option value="1.33">2단계 · 1.33배</option><option value="1.66">3단계 · 1.66배</option><option value="2">4단계 · 2배</option></select><small>바깥 한 칸에 한 글자, 안쪽은 2×2 보조 칸이에요.</small></div>
               <div class="field"><label for="worksheetPromptSelect">연습할 내용</label><select id="worksheetPromptSelect"><option value="sentence-spring">봄이 오면 꽃이 핍니다 · 문장</option><option value="poem-seosi">서시 · 윤동주</option><option value="poem-jindallae">진달래꽃 · 김소월</option><option value="poem-omaya">엄마야 누나야 · 김소월</option><option value="poem-newroad">새로운 길 · 윤동주</option><option value="poem-sanyuhwa">산유화 · 김소월</option><option value="poem-bluegrape">청포도 · 이육사</option><option value="poem-selfportrait">자화상 · 윤동주</option><option value="sentence-school">학교 가는 길에 새를 보았습니다 · 문장</option><option value="sentence-friends">친구와 사이좋게 지내요 · 문장</option><option value="sentence-family">우리 가족은 함께 산책을 합니다 · 문장</option><option value="sentence-book">책을 읽고 생각을 나누었습니다 · 문장</option><option value="custom">직접 입력하기</option></select></div>
-              <div class="field"><label for="worksheetText">내용 고치기</label><textarea id="worksheetText" rows="3" placeholder="연습할 문장이나 글을 입력해 주세요.">봄이 오면 꽃이 핍니다.</textarea></div>
+              <div class="field"><div class="field-head"><label for="worksheetText">내용 고치기</label><button id="saveWorksheetText" class="link-button" type="button" hidden>내 문장에 저장</button></div><textarea id="worksheetText" rows="3" placeholder="연습할 문장이나 글을 입력해 주세요.">봄이 오면 꽃이 핍니다.</textarea></div>
               <div id="weakLetterField" class="field hidden"><label for="weakLetters">다시 연습할 글자</label><input id="weakLetters" type="text" placeholder="예: 봄, 꽃, 학교" /><small>검사에서 찾은 글자를 자동으로 채워요. 직접 고칠 수도 있어요.</small></div>
               <button id="printWorksheet" class="btn primary block" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v7H6z"/></svg>인쇄 / PDF 저장</button>
               <p class="muted small">인쇄 창에서 ‘PDF로 저장’을 고르면 파일로 저장돼요.</p>
             </section>
             <section class="worksheet-preview-shell" aria-label="A4 미리보기"><div class="preview-caption">A4 미리보기</div><div class="worksheet-preview" id="worksheetPreview"></div></section>
           </div>
+          <!-- (2026-12-14, 2.37) 다 쓴 연습지 사진 검사: worksheet-scan.js -->
+          <section class="card worksheet-check" aria-labelledby="worksheetCheckTitle">
+            <div class="worksheet-check-head">
+              <div>
+                <h2 id="worksheetCheckTitle">다 쓴 연습지 검사받기</h2>
+                <p class="muted">사각 칸 공책·따라 쓰기 연습지를 다 쓰면 사진을 올려요. 네 모서리의 검은 네모와 맨 위 번호 띠로 어떤 연습지인지 알아보고, 쓴 칸만 하나씩 살펴봐요.</p>
+              </div>
+              <label class="btn primary" for="worksheetCheckInput"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m-5 5 5-5 5 5"/><path d="M5 20h14"/></svg>사진 올리기</label>
+              <input id="worksheetCheckInput" type="file" accept="image/*" hidden />
+            </div>
+            <div id="worksheetCheckResult" class="worksheet-check-result hidden" aria-live="polite" aria-labelledby="worksheetCheckResultTitle"></div>
+          </section>
         </section>
 
         <!-- 4. 기록 -->
@@ -224,6 +239,12 @@
           <h3>글씨 읽기 방식</h3>
           <select id="analysisProvider" aria-label="글씨 읽기 방식"><option value="paddle" selected>PaddleOCR 한국어 모델 · 기본</option></select>
           <p id="engineStatus" class="muted small">기기 안에서 읽어요 · 사진을 밖으로 보내지 않아요</p>
+        </section>
+        <section class="setting-group" aria-labelledby="mySentencesTitle">
+          <h3 id="mySentencesTitle">내 문장 <small id="mySentencesCount"></small></h3>
+          <p class="muted small">직접 입력해 저장한 연습 글이에요. 쓰기·도전·연습지의 문장 목록에 함께 나와요. 이 기기 브라우저에만 저장돼요.</p>
+          <div class="my-sentence-add"><textarea id="mySentenceInput" rows="2" maxlength="300" placeholder="저장할 문장이나 글을 써 주세요. 시처럼 줄을 바꿔도 돼요."></textarea><button id="mySentenceAdd" class="btn soft small" type="button">저장</button></div>
+          <ul id="mySentenceList" class="my-sentence-list"></ul>
         </section>
         <section class="setting-group">
           <h3>AI에게 물어보기</h3>
@@ -356,6 +377,7 @@
     <script src="/qr-code.js" defer></script>
     <script src="/app.js" defer></script>
     <script src="/challenge.js" defer></script>
+    <script src="/worksheet-scan.js" defer></script>
     <script type="module" src="/paddle-runtime.js"></script>
   </body>
 </html>

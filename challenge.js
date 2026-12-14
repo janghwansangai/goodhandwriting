@@ -143,6 +143,7 @@
         background[by * blocksX + bx] = level;
       }
     }
+    const closed = closeGray(gray, width, height, Math.round(3 * PX_PER_MM));
     for (let y = 0; y < height; y += 1) {
       const fy = Math.min(blocksY - 1, Math.max(0, (y + 0.5) / block - 0.5));
       const y0 = Math.floor(fy);
@@ -155,14 +156,49 @@
         const tx = fx - x0;
         const top = background[y0 * blocksX + x0] * (1 - tx) + background[y0 * blocksX + x1] * tx;
         const bottom = background[y1 * blocksX + x0] * (1 - tx) + background[y1 * blocksX + x1] * tx;
-        const paper = top * (1 - ty) + bottom * ty;
         const index = y * width + x;
+        // 경계가 또렷한 그림자(폰·손 그림자)는 10mm 조각 안에서 밝은 쪽 값이 종이 밝기로 잡혀 그늘진 쪽이 '글씨'가 되었습니다.
+        // 3mm 닫기(closing) 배경은 연필 획은 지우고 그림자 경계는 남기므로 둘 중 어두운 값을 종이 밝기로 씁니다(2026-12-14, 2.37).
+        const paper = Math.min(top * (1 - ty) + bottom * ty, closed[index]);
         const limit = paper - Math.max(40, paper * 0.27);
         // 형광펜처럼 밝고 색이 진한 자국은 뺍니다(파란·빨간 볼펜 글씨는 어두워서 남습니다).
         mask[index] = gray[index] < limit && !(chroma[index] >= 40 && gray[index] >= 105) ? 1 : 0;
       }
     }
     return mask;
+  }
+
+  // 회색조 닫기(closing): 가로·세로로 size 폭의 최댓값을 구한 뒤 같은 폭의 최솟값을 구합니다.
+  // size보다 가는 어두운 획은 종이색으로 메워지고, 그보다 넓은 그림자는 경계까지 그대로 남습니다.
+  function slidingExtreme(source, width, height, size, horizontal, useMax) {
+    const output = new Uint8Array(source.length);
+    const half = Math.floor(size / 2);
+    const lineCount = horizontal ? height : width;
+    const length = horizontal ? width : height;
+    const line = new Uint8Array(length);
+    const deque = new Int32Array(length);
+    for (let l = 0; l < lineCount; l += 1) {
+      for (let i = 0; i < length; i += 1) line[i] = source[horizontal ? l * width + i : i * width + l];
+      let head = 0;
+      let tail = 0;
+      let next = 0;
+      for (let i = 0; i < length; i += 1) {
+        const end = Math.min(length - 1, i + half);
+        while (next <= end) {
+          while (tail > head && (useMax ? line[deque[tail - 1]] <= line[next] : line[deque[tail - 1]] >= line[next])) tail -= 1;
+          deque[tail] = next;
+          tail += 1;
+          next += 1;
+        }
+        while (deque[head] < i - half) head += 1;
+        output[horizontal ? l * width + i : i * width + l] = line[deque[head]];
+      }
+    }
+    return output;
+  }
+  function closeGray(gray, width, height, size) {
+    const dilated = slidingExtreme(slidingExtreme(gray, width, height, size, true, true), width, height, size, false, true);
+    return slidingExtreme(slidingExtreme(dilated, width, height, size, true, false), width, height, size, false, false);
   }
 
   // 이어진 잉크 덩어리(8방향) 찾기
@@ -227,13 +263,39 @@
       inside: 0
     })));
     let strayInk = 0;
+    const lineTolerance = 0.8 * scale;
+    const horizontalLines = layout.rows.flatMap((_, row) => [layout.cellTop(row) * scale, layout.cellTop(row) * scale + cellPx]);
+    const onGridLine = (x, y) => {
+      const column = Math.round((x / scale - layout.gridX) / layout.cell);
+      if (column >= 0 && column <= layout.cols && Math.abs(x - (layout.gridX + column * layout.cell) * scale) <= lineTolerance) return true;
+      return horizontalLines.some((lineY) => Math.abs(y - lineY) <= lineTolerance);
+    };
+    const gridLineShare = (component) => {
+      let on = 0;
+      for (let k = component.start; k < component.end; k += 1) {
+        const index = order[k];
+        const x = index % width;
+        if (onGridLine(x, (index - x) / width)) on += 1;
+      }
+      return on / Math.max(1, component.area);
+    };
     components.forEach((component) => {
       if (component.area < 12) return; // 먼지
       if (component.maxX - component.minX > cellPx * 2.2 || component.maxY - component.minY > cellPx * 2.2) return; // 긴 줄·얼룩
+      // 인쇄된 칸 선 조각: 두께 2px(0.3mm) 이하로 곧고 긴 덩어리는 글씨가 아닙니다.
+      // (2026-12-14, 2.37) 따라 쓰기 연습지는 칸 선이 두 줄 묶음마다 끊겨 짧은 조각이 생기고, 빈 줄이 쓴 줄로 잡혔습니다.
+      const boxWidth = component.maxX - component.minX + 1;
+      const boxHeight = component.maxY - component.minY + 1;
+      if (Math.min(boxWidth, boxHeight) <= 2 && Math.max(boxWidth, boxHeight) >= cellPx * 0.3 && component.area >= boxWidth * boxHeight * 0.6) return;
+      // 사진·PDF에서는 선이 짧게 끊기거나 칸 모서리에서 ㄱ·ㅏ·+자 그물 조각이 됩니다.
+      // 가늘거나 속이 성긴 덩어리 중 점의 85% 이상이 칸 선 위(0.8mm 안)에 있으면 인쇄된 선으로 보고 뺍니다.
+      if ((component.area <= 2.2 * Math.max(boxWidth, boxHeight) || component.area < boxWidth * boxHeight * 0.25) && gridLineShare(component) >= 0.85) return;
       const x = component.cx / scale;
       const y = component.cy / scale;
       let rowIndex = -1;
-      for (let row = 0; row < layout.rows.length; row += 1) {
+      // 줄 사이가 붙은 칸(연습지 사각 칸)은 layout.rowAt으로 가장 가까운 줄을 고릅니다(2.37).
+      if (layout.rowAt) rowIndex = layout.rowAt(y);
+      else for (let row = 0; row < layout.rows.length; row += 1) {
         const top = layout.cellTop(row);
         if (y >= top - 0.3 * layout.cell && y <= top + 1.3 * layout.cell) { rowIndex = row; break; }
       }
@@ -296,7 +358,8 @@
     analysis.cells.forEach((rowCells, rowIndex) => {
       const sourceTop = Math.round(layout.cellTop(rowIndex) * scale) - pad;
       const targetTop = pad + rowIndex * (rowHeight + gap);
-      rowCells.forEach((cell) => cell.comps.forEach((component) => {
+      // (2026-12-14, 2.37) 본보기가 없는 칸(목표 뒤에 더 쓴 글자)은 읽지 않습니다. '더 쓴 칸'으로만 알려 줍니다.
+      rowCells.filter((cell) => cell.type !== 'none').forEach((cell) => cell.comps.forEach((component) => {
         for (let k = component.start; k < component.end; k += 1) {
           const index = analysis.order[k];
           const x = index % width;
@@ -353,17 +416,32 @@
         needed += 1;
         if (!hasInk) matched += 1; else filledSpaces.push(cell);
       } else if (cell.type === 'none' && hasInk) {
-        needed += 1;
-        extra.push(cell);
+        extra.push(cell); // 더 쓴 칸은 점수에서 빼고 알려만 줍니다.
       }
     });
     const spacing = needed ? WEIGHTS.spacing * (matched / needed) : 0;
-    const parts = { read, inside, shape, even, spacing };
+    // (2026-12-14, 2.37) 문장 일치로 점수 묶기: 다른 문장을 칸에 맞춰 써도 예전에는 모양 점수 60점을 받았습니다.
+    // 일치 90% 이상이면 모양 점수를 다 주고, 40% 이하면 주지 않으며, 그 사이는 비례해 줄입니다(엔진이 한두 글자 잘못 읽는 것은 봐줍니다).
+    // 다른 글인지는 '쓴 칸'의 본보기 글자와 읽힌 글을 견주어 정합니다. 빈칸은 미완성으로 따로 다루므로 여기서는 두 번 깎지 않습니다.
+    const match = clamp01(1 - (cer ?? 1));
+    const writtenTarget = all.filter((cell) => (cell.type === 'hangul' || cell.type === 'other') && cell.ink >= MIN_INK).map((cell) => cell.ch).join('');
+    const writtenCer = writtenTarget ? characterErrorRate(writtenTarget, ocrText) : null;
+    const writtenMatch = clamp01(1 - (writtenCer ?? 1));
+    const matchFactor = clamp01((writtenMatch - 0.4) / 0.5);
+    const parts = { read, inside: inside * matchFactor, shape: shape * matchFactor, even: even * matchFactor, spacing: spacing * matchFactor };
     const total = Math.round(Object.values(parts).reduce((sum, value) => sum + value, 0));
+    // 빈칸이 하나라도 있으면 미완성: 점수는 보여 주되 도전 성공은 아닙니다(예전에는 한 칸 비워도 92점으로 성공).
+    const incomplete = missing.length > 0;
     return {
       empty: false,
       total,
-      passed: total >= PASS_SCORE,
+      passed: total >= PASS_SCORE && !incomplete,
+      incomplete,
+      match,
+      matchFactor,
+      writtenMatch,
+      offTarget: Boolean(String(ocrText || '').trim()) && writtenMatch < 0.5,
+      unreadable: !String(ocrText || '').trim(),
       parts,
       cer,
       insideRatio,
@@ -376,15 +454,22 @@
       missing,
       filledSpaces,
       extra,
-      unread: findUnrecognizedExpectedCharacters(String(targetText).replace(/\s/g, ''), String(ocrText || '').replace(/\s/g, ''))
+      writtenCer,
+      // 빈칸의 글자는 '알아보기 어려운 글자'가 아니라 '비어 있는 칸'으로 알려 줍니다.
+      unread: findUnrecognizedExpectedCharacters(writtenTarget, String(ocrText || '').replace(/\s/g, ''))
     };
   }
 
   // ---------- 스캔·사진에서 도전지 찾기 ----------
   // 네 모서리 검은 네모(8mm)를 찾습니다: 아주 어둡고, 네모나고, 속이 꽉 찬 덩어리.
+  // (2026-12-14, 2.37) 먼저 종이 전체 밝기로 찾고, 못 찾으면 둘레 종이 밝기(그림자 보정)로 다시 찾습니다.
+  // 예전에는 전체 기준 하나뿐이라 진한 그림자가 진 쪽 종이까지 '검은색'이 되어 모서리 네모가 묻혔습니다.
   function detectMarkers(imageData) {
     const { width, height } = imageData;
     const { gray } = grayAndChroma(imageData);
+    return findMarkersInMask(globalDarkMask(gray), width, height) || findMarkersInMask(localDarkMask(gray, width, height), width, height);
+  }
+  function globalDarkMask(gray) {
     const histogram = new Uint32Array(256);
     gray.forEach((value) => { histogram[value] += 1; });
     let accumulated = 0;
@@ -396,6 +481,52 @@
     const threshold = Math.max(40, paper * 0.5);
     const mask = new Uint8Array(gray.length);
     for (let index = 0; index < gray.length; index += 1) mask[index] = gray[index] < threshold ? 1 : 0;
+    return mask;
+  }
+  // 이미지를 긴 변의 1/24 크기 조각으로 나눠 조각마다 종이 밝기(밝은 쪽 85%)를 재고, 그 사이는 부드럽게 이어
+  // '둘레 종이의 절반보다 어두운 곳'만 검은색으로 봅니다. 모서리 네모(8mm)는 조각보다 작아 종이 밝기에 섞이지 않습니다.
+  function localDarkMask(gray, width, height) {
+    const block = Math.max(16, Math.round(Math.max(width, height) / 24));
+    const columns = Math.ceil(width / block);
+    const rows = Math.ceil(height / block);
+    const paper = new Float32Array(columns * rows);
+    const histogram = new Uint32Array(256);
+    for (let by = 0; by < rows; by += 1) {
+      for (let bx = 0; bx < columns; bx += 1) {
+        histogram.fill(0);
+        let count = 0;
+        for (let y = by * block; y < Math.min(height, (by + 1) * block); y += 1) {
+          for (let x = bx * block; x < Math.min(width, (bx + 1) * block); x += 1) { histogram[gray[y * width + x]] += 1; count += 1; }
+        }
+        let accumulated = 0;
+        let value = 255;
+        for (let level = 0; level < 256; level += 1) {
+          accumulated += histogram[level];
+          if (accumulated >= count * 0.85) { value = level; break; }
+        }
+        paper[by * columns + bx] = value;
+      }
+    }
+    const mask = new Uint8Array(gray.length);
+    for (let y = 0; y < height; y += 1) {
+      const fy = Math.min(rows - 1, Math.max(0, (y + 0.5) / block - 0.5));
+      const y0 = Math.floor(fy);
+      const y1 = Math.min(rows - 1, y0 + 1);
+      const ty = fy - y0;
+      for (let x = 0; x < width; x += 1) {
+        const fx = Math.min(columns - 1, Math.max(0, (x + 0.5) / block - 0.5));
+        const x0 = Math.floor(fx);
+        const x1 = Math.min(columns - 1, x0 + 1);
+        const tx = fx - x0;
+        const top = paper[y0 * columns + x0] * (1 - tx) + paper[y0 * columns + x1] * tx;
+        const bottom = paper[y1 * columns + x0] * (1 - tx) + paper[y1 * columns + x1] * tx;
+        const local = top * (1 - ty) + bottom * ty;
+        mask[y * width + x] = gray[y * width + x] < Math.max(28, local * 0.5) ? 1 : 0;
+      }
+    }
+    return mask;
+  }
+  function findMarkersInMask(mask, width, height) {
     const { components } = findComponents(mask, width, height);
     const maxSide = Math.max(width, height);
     const candidates = components.filter((component) => {
@@ -726,6 +857,34 @@
     showToast('내 문장으로 도전해요!');
   });
 
+  // (2026-12-14, 2.37) 내 문장: 저장한 글을 골라 도전 문장 칸에 채우고, 입력한 도전 문장을 내 문장에 저장합니다.
+  // 도전지에 들어가지 않는 긴 글(8줄 × 12칸 초과)은 고를 수 없게 표시합니다.
+  function populateMySentences() {
+    const field = $('#challengeMyField');
+    const select = $('#challengeMySelect');
+    const saved = window.MySentences ? window.MySentences.list() : [];
+    field.classList.toggle('hidden', !saved.length);
+    select.replaceChildren(new Option(`저장한 문장 ${saved.length}개`, ''));
+    saved.forEach((item) => {
+      const oneLine = item.text.replace(/\s*\n\s*/g, ' ');
+      const fits = oneLine.length <= 96 && wrapRows([oneLine], SHEET.cols).length <= SHEET.maxRows;
+      const option = new Option(`${window.MySentences.label(item.text, 26)}${fits ? '' : ' (도전지에 넣기엔 길어요)'}`, item.id);
+      option.disabled = !fits;
+      select.append(option);
+    });
+  }
+  $('#challengeMySelect').addEventListener('change', (event) => {
+    const item = window.MySentences?.get(event.target.value);
+    if (item) $('#challengeCustomText').value = item.text.replace(/\s*\n\s*/g, ' ');
+    event.target.value = '';
+  });
+  $('#challengeCustomSave').addEventListener('click', () => {
+    if (!window.MySentences) return;
+    showToast(window.MySentences.add($('#challengeCustomText').value).message);
+  });
+  window.addEventListener('mysentences-change', populateMySentences);
+  populateMySentences();
+
   // ---------- 도전지 인쇄 ----------
   function buildSheetHTML(challenge) {
     const rows = wrapRows(challenge.lines, SHEET.cols).slice(0, SHEET.maxRows);
@@ -793,7 +952,7 @@
     const inked = analysis.cells.flat().filter((cell) => cell.ink >= MIN_INK);
     if (!inked.length) {
       showError(mode === '도전지' ? '칸에서 글씨를 찾지 못했어요.' : '칸에 쓴 글씨가 없어요.', mode === '도전지'
-        ? ['연필을 조금 진하게 써 주세요.', '밝은 곳에서 그림자 없이 찍어 주세요.', '고른 도전 문장과 인쇄한 도전지가 같은지 확인해 주세요.']
+        ? ['위쪽 도전 칸(본보기 바로 아래)에 썼는지 확인해 주세요. 아래쪽 연습 칸은 채점하지 않아요.', '연필을 조금 진하게 써 주세요.', '고른 도전 문장과 인쇄한 도전지가 같은지 확인해 주세요.']
         : ['본보기 아래 칸에 한 글자씩 써 주세요.']);
       return;
     }
@@ -844,6 +1003,14 @@
 
   // ---------- 도전지 스캔·사진 채점 ----------
   async function gradeScan(source) {
+    // (2026-12-14, 2.37) 연습지(번호 띠가 있는 사각 칸·따라 쓰기)를 도전 쪽에 올리면 연습지 검사로 보냅니다.
+    const sheet = window.WorksheetScan ? await window.WorksheetScan.identify(source).catch(() => null) : null;
+    if (sheet) {
+      $('#challengeResult').classList.add('hidden');
+      showToast('도전지가 아니라 또박또박 연습지예요. 연습지 검사에서 칸마다 살펴볼게요.');
+      window.WorksheetScan.checkPhoto(source, { identified: sheet });
+      return;
+    }
     const challenge = currentChallenge();
     const rows = wrapRows(challenge.lines, SHEET.cols).slice(0, SHEET.maxRows);
     showView('challenge');
@@ -953,6 +1120,7 @@
     const items = [];
     const add = (kind, text) => items.push({ kind, text });
     if (result.cer === 0) add('good', '모든 글자를 바르게 읽었어요.');
+    else if (result.writtenCer === 0) add('good', '쓴 글자는 모두 바르게 읽었어요.');
     else if (result.unread.length) add('warn', `알아보기 어려웠던 글자: ${result.unread.slice(0, 8).join(' · ')} — 획을 또렷하게 이어 써 봐요.`);
     else add('warn', '조금 읽기 어려운 부분이 있어요. 획을 또렷하게 써 봐요.');
     if (result.outside.length) add('warn', `칸 밖으로 나간 글자: ${characterList(result.outside)}`);
@@ -966,7 +1134,8 @@
     }
     if (result.missing.length) add('warn', `비어 있는 칸: ${characterList(result.missing)} — 본보기 바로 아래 칸에 써요.`);
     if (result.filledSpaces.length) add('warn', '∨ 표시가 있는 칸(띄어 쓰는 곳)에 글씨를 썼어요. 그 칸은 비워 둬요.');
-    if (result.extra.length) add('warn', '본보기가 없는 칸에도 글씨가 있어요. 한 칸씩 밀려 쓰지 않았는지 확인해요.');
+    if (result.extra.length) add('warn', `본보기가 없는 칸에 더 쓴 글자가 ${result.extra.length}칸 있어요. 점수에는 넣지 않았어요. 한 칸씩 밀려 쓰지 않았는지 확인해요.`);
+    if (result.offTarget) items.unshift({ kind: 'warn', text: '읽힌 글이 도전 문장과 많이 달라서 칸·모양 점수를 줄였어요. 본보기 글자 바로 아래 칸에 같은 문장을 써요.' });
     if (!result.missing.length && !result.filledSpaces.length && !result.extra.length) add('good', '빠진 글자 없이 띄어쓰기를 지켰어요.');
     return items;
   }
@@ -977,8 +1146,16 @@
     box.classList.toggle('passed', result.passed);
     const total = result.total;
     const ring = result.passed ? '#e9962e' : total >= 70 ? '#2f7d5b' : '#c94a44';
-    const title = result.passed ? (firstPass ? '도전 성공! 배지를 얻었어요 🏅' : '도전 성공! 🎉') : total >= 80 ? '거의 다 왔어요!' : '다시 도전해 봐요!';
-    const sub = result.passed ? `90점을 넘었어요. 최고 점수 ${record.best}점` : `90점까지 ${PASS_SCORE - total}점 남았어요. 아래 고칠 점을 살펴봐요.`;
+    const title = result.passed ? (firstPass ? '도전 성공! 배지를 얻었어요 🏅' : '도전 성공! 🎉')
+      : result.offTarget ? '고른 도전 문장과 달라요'
+        : result.unreadable ? '글씨를 읽지 못했어요'
+          : result.incomplete && total >= 80 ? '미완성 · 빈칸을 채워요'
+            : total >= 80 ? '거의 다 왔어요!' : '다시 도전해 봐요!';
+    const sub = result.passed ? `90점을 넘었어요. 최고 점수 ${record.best}점`
+      : result.offTarget ? `본보기와 다른 글을 쓴 것 같아요(쓴 칸의 문장 일치 ${Math.round(result.writtenMatch * 100)}%). 본보기 글자를 보고 같은 문장을 써야 점수를 받아요.`
+        : result.unreadable ? '또박또박 진하게 쓰면 점수를 받을 수 있어요. 아래 고칠 점을 살펴봐요.'
+          : result.incomplete ? `아직 ${result.missing.length}칸이 비었어요 · 미완성이에요. 모든 칸을 채워야 도전 성공을 받을 수 있어요.`
+            : `90점까지 ${PASS_SCORE - total}점 남았어요. 아래 고칠 점을 살펴봐요.`;
     const rows = [
       ['읽힘', result.parts.read, WEIGHTS.read],
       ['칸 안에 쓰기', result.parts.inside, WEIGHTS.inside],
@@ -1008,6 +1185,8 @@
         <li><b>크기·가운데 20점</b> — 칸의 절반 이상 크기로, 칸 가운데에 맞춘 글자 수.</li>
         <li><b>고른 크기 10점</b> — 글자 크기가 서로 비슷한 정도.</li>
         <li><b>띄어쓰기·빠짐없이 10점</b> — 글자 칸은 채우고 ∨ 칸은 비웠는지.</li>
+        <li><b>문장 일치</b> — 칸·모양 점수(60점)는 도전 문장을 바르게 썼을 때만 다 받아요. 읽힌 글이 90% 넘게 같으면 다 받고, 40% 아래면 받지 못해요.</li>
+        <li><b>빈칸</b> — 한 칸이라도 비면 ‘미완성’이라 90점을 넘어도 도전 성공이 아니에요. 본보기 없는 칸에 더 쓴 글자는 점수에 넣지 않아요.</li>
       </ul><p>연습을 돕는 참고 점수예요. 공식 평가 점수가 아니고, 사진 상태나 글씨 읽기 엔진에 따라 몇 점씩 달라질 수 있어요.</p></details>`;
     const readBox = box.querySelector('[data-redpen]');
     if (ocrText) showRedPen(ocrText, targetTextOf(challenge), readBox, box.querySelector('[data-redpen-note]'));
@@ -1386,7 +1565,11 @@
   };
 
   // 시험·점검용(브라우저 콘솔에서 호출)
-  window.ChallengeEngine = { SHEET, PX_PER_MM, CHALLENGES, wrapRows, sheetLayout, boardLayout, inkMask, analyzeCells, buildOcrCanvas, scoreChallenge, detectMarkers, chooseOrientation, rectifyScan, buildSheetHTML, gradeScan: (source) => runGrade(() => gradeScan(source)), paintBoard, board, openBoard };
+  window.ChallengeEngine = {
+    SHEET, PX_PER_MM, CHALLENGES, WEIGHTS, LIMITS, MIN_INK, PASS_SCORE, wrapRows, sheetLayout, boardLayout, inkMask, analyzeCells, buildOcrCanvas, scoreChallenge, detectMarkers, chooseOrientation, rectifyScan, buildSheetHTML, gradeScan: (source) => runGrade(() => gradeScan(source)), paintBoard, board, openBoard,
+    // 연습지 사진 검사(worksheet-scan.js)가 같은 사진 처리 도구를 씁니다.
+    tools: { solveHomography, project, imageToData, loadImageElement, grayAndChroma, imageDataToCanvas, readFile, feedbackItems, cellType }
+  };
 
   if (customText) $('#challengeCustomText').value = customText.replace(/\n/g, ' ');
   renderList();

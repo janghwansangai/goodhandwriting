@@ -867,6 +867,10 @@ function setResult(data) {
   const text = flowText(data.text) || '글씨를 읽지 못했어요. 사진을 밝게 찍어 다시 시도해 주세요.';
   document.querySelector('#resultModeTag').classList.add('hidden');
   document.querySelector('#shapeFeedback').textContent = '읽힘과 모양은 달라요. ‘칸 연습’에서 글자 크기·가운데 맞춤·크기 고르기를 살펴볼 수 있어요.';
+  // 표시가 없는 예전 연습지 사진: 인쇄된 머리말까지 읽혀 문장 일치가 낮게 나오므로 이유와 방법을 알려 줍니다(2.37).
+  if (/연습할\s*내용|칸\s*[×x]?\s*\d+\s*줄|바른\s*글씨\s*공책|따라\s*쓰기\s*연습지|나만의\s*글씨\s*연습지/.test(String(data.text || ''))) {
+    document.querySelector('#shapeFeedback').textContent = '인쇄한 연습지의 제목·안내 글까지 함께 읽혀서 문장 일치가 낮게 나왔어요. 새로 인쇄한 연습지(네 모서리에 검은 네모, 맨 위에 번호 띠가 있는 것)를 찍어 올리면 칸마다 정확하게 검사해요.';
+  }
   document.querySelector('#recognizedEditor').value = text;
   renderWordChips(data.words);
 
@@ -1020,13 +1024,15 @@ async function analyzeWithPaddle(image, onProgress = () => {}, options = {}) {
   const [result] = await ocr.predict(prepared);
   const items = readingOrder(result?.items || []).map((item) => ({
     text: keepKoreanOcrText(item.text),
-    confidence: Number.isFinite(item.score) ? Math.max(0, Math.min(1, item.score)) : null
+    confidence: Number.isFinite(item.score) ? Math.max(0, Math.min(1, item.score)) : null,
+    poly: Array.isArray(item.poly) ? item.poly : null // 연습지 검사가 줄을 나눌 때 씁니다.
   })).filter((item) => item.text);
   const scores = items.map((item) => item.confidence).filter(Number.isFinite);
   return {
     text: items.map((item) => item.text).join(' '),
     confidence: scores.length ? scores.reduce((sum, score) => sum + score, 0) / scores.length : null,
     words: items,
+    imageSize: { width: prepared.width, height: prepared.height },
     source: 'paddleocr-js-korean-pp-ocrv5'
   };
 }
@@ -1048,6 +1054,16 @@ async function recognizeImageWithProvider(image, provider = document.querySelect
 
 async function runAnalysis(image = getCanvasImage()) {
   if (!image) return showToast('먼저 글씨를 쓰거나 사진을 올려주세요.');
+  // (2026-12-14, 2.37) 네 모서리 네모와 번호 띠가 있는 연습지 사진이면 칸마다 살피는 '연습지 검사'로 보냅니다.
+  // 사진 전체를 한꺼번에 읽으면 인쇄된 제목·안내 글까지 읽혀 문장 일치가 0%가 되었습니다.
+  if (image === uploadedImage && window.WorksheetScan) {
+    const sheet = await WorksheetScan.identify(image).catch(() => null);
+    if (sheet) {
+      showToast('또박또박 연습지 사진이에요. 연습지 검사에서 칸마다 살펴볼게요.');
+      WorksheetScan.checkPhoto(image, { identified: sheet });
+      return;
+    }
+  }
   analysisRunId += 1;
   currentRequestImage = image;
   setLoading(true);
@@ -2079,6 +2095,78 @@ const practiceContents = {
   }
 };
 
+// 쓰기 화면 '문장 바꾸기'에만 있는 기본 문장(내 문장 중복 검사에도 씁니다).
+const extraPromptSentences = ['하늘이 맑고 푸릅니다.', '나무에 작은 새가 앉았어요.', '바른 글씨는 마음을 전해요.', '오늘도 즐겁게 공부해요.', '맛있는 김치찌개를 먹었다.'];
+
+// ---------- 내 문장 (2026-12-14, 2.37) ----------
+// 직접 입력한 연습 글을 이 기기 브라우저(localStorage)에만 저장해 쓰기·도전·연습지 목록에서 함께 씁니다. 서버로 보내지 않습니다.
+// 시처럼 줄바꿈이 있는 글은 줄바꿈을 지켜 저장합니다. 목록을 바꾸면 'mysentences-change' 이벤트로 각 화면이 다시 그립니다.
+const MY_SENTENCES_KEY = 'ttoBakMySentences';
+const MY_SENTENCES_MAX = 30;
+const MY_SENTENCE_MAX_LENGTH = 300;
+const MySentences = {
+  normalize(text) {
+    return String(text || '').replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').split(/\r?\n/)
+      .map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n').slice(0, MY_SENTENCE_MAX_LENGTH).trim();
+  },
+  key(text) {
+    return MySentences.normalize(text).replace(/\s+/g, ' ');
+  },
+  isBuiltin(text) {
+    const key = MySentences.key(text);
+    return Boolean(key) && [...Object.values(practiceContents).map((item) => item.text), ...extraPromptSentences].some((value) => MySentences.key(value) === key);
+  },
+  list() {
+    try {
+      const value = JSON.parse(localStorage.getItem(MY_SENTENCES_KEY) || '[]');
+      return Array.isArray(value)
+        ? value.filter((item) => item && typeof item.id === 'string' && typeof item.text === 'string' && item.text.trim()).slice(0, MY_SENTENCES_MAX)
+        : [];
+    } catch {
+      return [];
+    }
+  },
+  get(id) {
+    return MySentences.list().find((item) => item.id === id) || null;
+  },
+  find(text) {
+    const key = MySentences.key(text);
+    return key ? MySentences.list().find((item) => MySentences.key(item.text) === key) || null : null;
+  },
+  store(list) {
+    localStorage.setItem(MY_SENTENCES_KEY, JSON.stringify(list));
+    window.dispatchEvent(new CustomEvent('mysentences-change'));
+  },
+  add(text) {
+    const clean = MySentences.normalize(text);
+    if ((clean.match(/[가-힣]/g) || []).length < 2) return { ok: false, message: '한글을 두 글자 이상 써 주세요.' };
+    if (MySentences.isBuiltin(clean)) return { ok: false, message: '기본 목록에 이미 있는 글이에요.' };
+    const existing = MySentences.find(clean);
+    if (existing) return { ok: true, item: existing, message: '이미 내 문장에 있어요.' };
+    const list = MySentences.list();
+    if (list.length >= MY_SENTENCES_MAX) return { ok: false, message: `내 문장은 ${MY_SENTENCES_MAX}개까지 저장돼요. 설정에서 안 쓰는 문장을 지워 주세요.` };
+    const item = { id: `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, text: clean, savedAt: new Date().toISOString() };
+    try {
+      MySentences.store([item, ...list]);
+    } catch {
+      return { ok: false, message: '저장 공간이 모자라 저장하지 못했어요.' };
+    }
+    const cut = MySentences.key(text).length > MY_SENTENCE_MAX_LENGTH;
+    return { ok: true, item, added: true, message: cut ? `${MY_SENTENCE_MAX_LENGTH}자까지만 저장했어요. 쓰기·도전·연습지 목록에서 고를 수 있어요.` : '내 문장에 저장했어요. 쓰기·도전·연습지 목록에서 고를 수 있어요.' };
+  },
+  remove(id) {
+    MySentences.store(MySentences.list().filter((item) => item.id !== id));
+  },
+  label(text, max = 28) {
+    const line = String(text).replace(/\n/g, ' / ');
+    return line.length > max ? `${line.slice(0, max)}…` : line;
+  }
+};
+window.MySentences = MySentences;
+window.addEventListener('storage', (event) => {
+  if (event.key === MY_SENTENCES_KEY) window.dispatchEvent(new CustomEvent('mysentences-change'));
+});
+
 const tabletExtraContents = {
   'tablet-garden': {
     label: '작은 텃밭', author: '또박또박 연습 글',
@@ -2198,6 +2286,43 @@ function wrapTextToCells(text, columns) {
   return rows;
 }
 
+// (2026-12-14) '연습할 내용' 상자: 예전에는 높이 14mm·2줄로 고정되어 긴 시(120자 이상)는 뒷부분이 잘렸습니다(2.37).
+// 이제 글 길이로 줄 수를 어림해 상자 높이를 정하고, 길면 글씨를 조금 줄입니다. 시의 줄바꿈은 ' / '로 이어 보여 줍니다.
+// 그래도 10줄을 넘는 아주 긴 글만 뒷부분을 줄이고, 줄였다는 것을 상자 안에 적습니다.
+const PRACTICE_BOX_MAX_LINES = 10;
+function practiceTextBox(text, emptyText) {
+  const plain = String(text || '').split(/\n+/).map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join(' / ');
+  if (!plain) return { html: `<p class="ws-text">${escapeHTML(emptyText)}</p>`, height: 14 };
+  const content = `연습할 내용: ${plain}`;
+  const width = (SHEET_BODY.width - 6) * 0.94; // 안쪽 여백 3mm × 2, 어림 오차 6%
+  const countLines = (characters, pt) => {
+    const em = pt * 0.3528;
+    let lines = 1;
+    let x = 0;
+    characters.forEach((character) => {
+      const w = (/[\u1100-\u11ff\u3130-\u318f\uac00-\ud7a3\u4e00-\u9fff]/.test(character) ? 1 : character === ' ' ? 0.3 : 0.6) * em;
+      if (x + w > width) { lines += 1; x = 0; }
+      x += w;
+    });
+    return lines;
+  };
+  let characters = Array.from(content);
+  let pt = 10.5;
+  let lineHeight = 7;
+  let lines = countLines(characters, pt);
+  if (lines > 3) { pt = 9.5; lineHeight = 5.6; lines = countLines(characters, pt); }
+  let shortened = false;
+  while (lines > PRACTICE_BOX_MAX_LINES) {
+    characters = characters.slice(0, Math.floor(characters.length * 0.95));
+    shortened = true;
+    lines = countLines([...characters, ...' … (글이 길어 여기까지 실었어요)'], pt);
+  }
+  lines = Math.max(2, lines);
+  const height = Math.max(14, Math.round((lines * lineHeight + (pt < 10 ? 0.6 : 0)) * 10) / 10); // 짧은 글은 예전과 같은 14mm
+  const shown = escapeHTML(characters.join('')) + (shortened ? ' <b>… (글이 길어 여기까지 실었어요)</b>' : '');
+  return { html: `<p class="ws-text" style="height:${height}mm;font-size:${pt}pt;line-height:${lineHeight}mm;-webkit-line-clamp:${lines}">${shown}</p>`, height };
+}
+
 function sheetCellRow(characters, columns, guide = false) {
   return `<div class="sr">${Array.from({ length: columns }, (_, index) => {
     const character = characters[index] || '';
@@ -2207,10 +2332,11 @@ function sheetCellRow(characters, columns, guide = false) {
   }).join('')}</div>`;
 }
 
-function sheetPage({ kind, title, page = 1, pages = 1, guide, source = '', body, foot }) {
+function sheetPage({ kind, title, page = 1, pages = 1, guide, source = '', body, foot, code = null }) {
   return `<section class="print-page ws ws-${kind}">
+    ${code ? WorksheetCode.html(code) : ''}
     <header class="ws-head">
-      <div class="ws-title"><h3>${title}</h3><small>${pages > 1 ? `${page} / ${pages}쪽 · ` : ''}또박또박</small></div>
+      <div class="ws-title"><h3>${title}</h3><small>${pages > 1 ? `${page} / ${pages}쪽 · ` : ''}또박또박${code ? ` · 연습지 번호 ${escapeHTML(WorksheetCode.label(code))}` : ''}</small></div>
       <div class="ws-meta"><span>이름<i></i></span><span>날짜<i class="short"></i>년<i class="tiny"></i>월<i class="tiny"></i>일</span></div>
       <p class="ws-guide">${guide}</p>
       <p class="ws-source">${source}</p>
@@ -2220,6 +2346,209 @@ function sheetPage({ kind, title, page = 1, pages = 1, guide, source = '', body,
   </section>`;
 }
 
+// ---------- (2026-12-14, 2.37) 연습지 표시: 네 모서리 검은 네모 + 번호 띠 ----------
+// 사각 칸 공책과 따라 쓰기 연습지에 찍습니다. 사진을 올리면 worksheet-scan.js가 네모로 종이를 반듯하게 펴고,
+// 번호 띠를 읽어 어떤 연습지(종류·칸 크기·연습할 내용·쪽)인지 알아낸 뒤 칸마다 검사합니다.
+// 위치는 쪽 왼쪽 위 기준 mm입니다. 바꾸면 이미 인쇄한 연습지를 읽지 못하니 바꾸지 마세요.
+// 번호 띠: 30비트를 한 비트에 1.5mm 칸 두 개(검정·흰색 = 1, 흰색·검정 = 0)로 찍습니다(맨체스터 부호).
+// 비트마다 검정과 흰색이 함께 있어 그림자로 밝기가 달라도 두 칸을 견주어 읽을 수 있습니다.
+const WorksheetCode = {
+  marker: { size: 6, centers: [[9, 9], [201, 9], [201, 288], [9, 288]] },
+  strip: { x: 60, y: 6.6, half: 1.5, height: 3.6 },
+  // kind 1 = 사각 칸, 2 = 따라 쓰기 · level = 칸 크기 단계(0부터) · box = '연습할 내용' 상자 높이 − 14mm
+  // record 0이면 content = 기본 내용 번호(practiceContents 순서), 1이면 이 기기의 인쇄 기록 번호 · content 511 = 내용 없음
+  fields: [['kind', 2], ['level', 3], ['box', 6], ['page', 4], ['record', 1], ['content', 9]],
+  NONE: 511,
+  crc5(bits) {
+    let crc = 0x1f;
+    bits.forEach((bit) => {
+      const top = (crc >> 4) & 1;
+      crc = (crc << 1) & 0x1f;
+      if (top ^ bit) crc ^= 0x05;
+    });
+    return crc;
+  },
+  encode(values) {
+    const bits = [];
+    this.fields.forEach(([name, size]) => {
+      const value = Math.max(0, Math.min((1 << size) - 1, Math.round(Number(values[name]) || 0)));
+      for (let shift = size - 1; shift >= 0; shift -= 1) bits.push((value >> shift) & 1);
+    });
+    const crc = this.crc5(bits);
+    for (let shift = 4; shift >= 0; shift -= 1) bits.push((crc >> shift) & 1);
+    return bits;
+  },
+  decode(bits) {
+    if (!Array.isArray(bits) || bits.length !== 30) return null;
+    const data = bits.slice(0, 25);
+    const crc = bits.slice(25).reduce((value, bit) => (value << 1) | bit, 0);
+    if (this.crc5(data) !== crc) return null;
+    const values = {};
+    let index = 0;
+    this.fields.forEach(([name, size]) => {
+      values[name] = data.slice(index, index + size).reduce((value, bit) => (value << 1) | bit, 0);
+      index += size;
+    });
+    if (values.kind !== 1 && values.kind !== 2) return null;
+    values.kindName = values.kind === 1 ? 'square' : 'trace';
+    return values;
+  },
+  html(code) {
+    const values = { ...code, kind: code.kind === 'trace' ? 2 : 1 };
+    const { size, centers } = this.marker;
+    const marks = centers.map(([x, y]) => `<i class="ws-mark" style="left:${x - size / 2}mm;top:${y - size / 2}mm"></i>`).join('');
+    const { x, y, half, height } = this.strip;
+    const bars = this.encode(values).map((bit, index) => `<i style="left:${(x + (index * 2 + (bit ? 0 : 1)) * half).toFixed(2)}mm;top:${y}mm;width:${half}mm;height:${height}mm"></i>`).join('');
+    return `<div class="ws-marks" aria-hidden="true">${marks}<span class="ws-code">${bars}</span></div>`;
+  },
+  label(code) {
+    const kind = code.kind === 'trace' || code.kind === 2 ? '따라' : `칸${(code.level || 0) + 1}`;
+    const content = code.content === this.NONE ? '빈' : `${code.record ? 'M' : 'B'}${String(code.content).padStart(3, '0')}`;
+    return `${kind}-${content}${code.page ? `-${code.page + 1}` : ''}`;
+  }
+};
+
+function normalizeSheetText(text) {
+  return String(text || '').split(/\n+/).map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n');
+}
+
+// 직접 입력한 글·내 문장으로 인쇄한 연습지는 번호 띠에 글을 다 담을 수 없어, 이 기기에 '인쇄 기록'을 남기고 그 번호를 찍습니다.
+// 그래서 다른 기기에서 사진을 올리면 어떤 글인지 물어봅니다(2.37 결정).
+const PRINTED_SHEETS_KEY = 'ttoBakPrintedSheets';
+const PRINTED_SHEETS_MAX = 120;
+const PrintedSheets = {
+  list() {
+    try {
+      const value = JSON.parse(localStorage.getItem(PRINTED_SHEETS_KEY) || '[]');
+      return Array.isArray(value) ? value.filter((item) => item && Number.isInteger(item.n) && item.n >= 1 && item.n <= 510 && typeof item.text === 'string') : [];
+    } catch {
+      return [];
+    }
+  },
+  find(text) {
+    const plain = normalizeSheetText(text);
+    return plain ? this.list().find((item) => normalizeSheetText(item.text) === plain) || null : null;
+  },
+  get(n) {
+    return this.list().find((item) => item.n === n) || null;
+  },
+  // 미리보기와 인쇄가 같은 번호를 쓰도록, 아직 저장하지 않은 글에는 '다음 번호'를 미리 알려 줍니다.
+  peek(text) {
+    const found = this.find(text);
+    if (found) return found.n;
+    const list = this.list();
+    const used = new Set(list.map((item) => item.n));
+    let n = list.length ? list[list.length - 1].n : 0;
+    for (let step = 0; step < 510; step += 1) {
+      n = (n % 510) + 1;
+      if (!used.has(n)) return n;
+    }
+    return 1;
+  },
+  remember(text) {
+    const plain = normalizeSheetText(text);
+    if (!plain || worksheetBuiltinIndex(plain) >= 0) return null;
+    let list = this.list();
+    const now = new Date().toISOString();
+    const found = list.find((item) => normalizeSheetText(item.text) === plain);
+    if (found) found.at = now;
+    else list.push({ n: this.peek(plain), text: String(text).trim().slice(0, 2000), at: now });
+    while (list.length > PRINTED_SHEETS_MAX) {
+      const oldest = list.reduce((a, b) => (String(a.at) <= String(b.at) ? a : b));
+      list = list.filter((item) => item !== oldest);
+    }
+    try {
+      localStorage.setItem(PRINTED_SHEETS_KEY, JSON.stringify(list));
+    } catch { /* 저장 공간이 가득 차도 인쇄는 그대로 합니다. 다른 기기처럼 내용을 물어보게 됩니다. */ }
+    return found || list[list.length - 1];
+  }
+};
+// 기본 내용 번호는 practiceContents에 적은 순서입니다. 이미 인쇄한 연습지를 읽을 수 있도록 새 내용은 맨 뒤에만 덧붙이세요.
+function worksheetBuiltinIndex(text) {
+  const plain = normalizeSheetText(text);
+  return Object.keys(practiceContents).findIndex((key) => normalizeSheetText(practiceContents[key].text) === plain);
+}
+function worksheetContentRef(text) {
+  const plain = normalizeSheetText(text);
+  if (!plain) return { record: 0, content: WorksheetCode.NONE };
+  const index = worksheetBuiltinIndex(plain);
+  if (index >= 0 && index < 500) return { record: 0, content: index };
+  return { record: 1, content: PrintedSheets.peek(plain) };
+}
+
+// 사각 칸: 위 '연습할 내용' 상자(글 길이에 따라 14mm부터) + 크기 안내 6.5mm + 사이 1.5mm를 뺀 높이를 칸으로 꽉 채웁니다.
+// 고른 단계 크기(13mm × 배율)에 가깝게 줄 수를 정한 뒤, 칸 크기를 조금 맞춰 아래 빈 곳이 남지 않게 합니다.
+function squareGridSpec(ratio, boxHeight) {
+  const target = 13 * ratio;
+  const gridHeight = SHEET_BODY.height - boxHeight - 8 - 0.5; // 8mm: 크기 안내 6.5mm + 사이 1.5mm, 0.5mm: 맨 아래 칸 테두리가 잘리지 않게
+  const columns = Math.floor(SHEET_BODY.width / target);
+  const rowCount = Math.ceil(gridHeight / target - 0.2);
+  const cell = Number(Math.min(gridHeight / rowCount, (SHEET_BODY.width - 0.4) / columns).toFixed(2));
+  return { columns, rowCount, cell };
+}
+// 따라 쓰기: 칸 12.9mm × 14칸(181mm). 본보기 줄 + 따라 쓰는 줄 = 한 묶음 → 한 쪽에 9묶음.
+// 남는 묶음은 같은 문장을 되풀이하지 않고 다른 연습 문장(practiceFillerText)으로 채웁니다.
+const TRACE_SHEET = { columns: 14, cell: 12.9, perPage: 9, placeholder: '따라 쓸 문장을 입력해 주세요.' };
+function traceSheetRows(text) {
+  const own = text || TRACE_SHEET.placeholder;
+  const ownRows = wrapTextToCells(own, TRACE_SHEET.columns).length;
+  const pageCount = Math.max(1, Math.ceil(ownRows / TRACE_SHEET.perPage));
+  const rows = wrapTextToCells(`${own} ${practiceFillerText(own)}`, TRACE_SHEET.columns).slice(0, pageCount * TRACE_SHEET.perPage);
+  while (rows.length < pageCount * TRACE_SHEET.perPage) rows.push([]);
+  return { rows, ownRows, pageCount };
+}
+
+// 사진 검사(worksheet-scan.js)가 쓰는 칸 위치(쪽 왼쪽 위 기준 mm). styles.css의 .ws 여백(위 12·좌우 14mm)·머리말 30mm,
+// 칸 선 0.3mm(.sr 왼쪽·첫 줄 위 + 칸 오른쪽·아래)와 짝을 이룹니다. 칸 네모는 선의 가운데부터 잽니다.
+window.WorksheetSpec = {
+  code: WorksheetCode,
+  printed: PrintedSheets,
+  squareGeometry(level, boxHeight) {
+    const ratio = squareSizeRatios[level] ?? 1;
+    const { columns, rowCount, cell } = squareGridSpec(ratio, boxHeight);
+    const gridTop = 12 + 30 + boxHeight + 8;
+    const rowLeft = 14 + (SHEET_BODY.width - (0.3 + columns * cell)) / 2;
+    return { columns, cell, gridX: rowLeft + 0.15, rowTops: Array.from({ length: rowCount }, (_, row) => gridTop + 0.15 + row * cell) };
+  },
+  traceGeometry(text, page) {
+    const { rows, ownRows, pageCount } = traceSheetRows(text);
+    const { columns, cell, perPage } = TRACE_SHEET;
+    const pairHeight = 0.3 + cell * 2;
+    const gap = (SHEET_BODY.height - perPage * pairHeight) / (perPage - 1); // .ws-body의 justify-content: space-between
+    const rowLeft = 14 + (SHEET_BODY.width - (0.3 + columns * cell)) / 2;
+    const first = Math.min(page, pageCount - 1) * perPage;
+    return {
+      columns,
+      cell,
+      gridX: rowLeft + 0.15,
+      pageCount,
+      // 혼자 쓰는 줄(묶음의 두 번째 줄)만 검사합니다. 위 줄은 연한 본보기 글자를 따라 쓰는 줄입니다.
+      rows: rows.slice(first, first + perPage).map((characters, index) => ({
+        top: 42 + index * (pairHeight + gap) + 0.15 + cell,
+        characters,
+        own: first + index < ownRows
+      }))
+    };
+  },
+  // 번호 띠의 내용 번호 → 연습할 글. 다른 기기에서 인쇄한 글이면 known: false.
+  contentText(values) {
+    if (values.content === WorksheetCode.NONE) return { known: true, text: '' };
+    if (!values.record) {
+      const item = Object.values(practiceContents)[values.content];
+      return item ? { known: true, text: item.text, label: item.label } : { known: false, text: '' };
+    }
+    const item = PrintedSheets.get(values.content);
+    return item ? { known: true, text: item.text, label: MySentences.label(item.text, 30) } : { known: false, text: '' };
+  },
+  contentOptions() {
+    return [
+      ...Object.values(practiceContents).map((item) => ({ label: item.author === '연습 문장' ? item.label : `${item.label} · ${item.author}`, text: item.text })),
+      ...MySentences.list().map((item) => ({ label: `내 문장 · ${MySentences.label(item.text, 30)}`, text: item.text })),
+      ...PrintedSheets.list().slice().reverse().filter((item) => !MySentences.find(item.text)).slice(0, 20).map((item) => ({ label: `인쇄한 글 · ${MySentences.label(item.text, 30)}`, text: item.text }))
+    ];
+  }
+};
+
 function buildWorksheetHTML() {
   const type = worksheetType.value;
   const selectedContent = practiceContents[worksheetPromptSelect.value];
@@ -2228,15 +2557,10 @@ function buildWorksheetHTML() {
     ? `${escapeHTML(selectedContent.author)} · 「${escapeHTML(selectedContent.label)}」 · 저작권 보호기간이 끝난 작품(위키문헌)` : '';
 
   if (type === 'trace') {
-    // 칸 12.9mm × 14칸(181mm). 본보기 줄 + 따라 쓰는 줄 = 한 묶음(25.8mm) → 한 쪽에 9묶음.
-    // 남는 묶음은 같은 문장을 되풀이하지 않고 다른 연습 문장(practiceFillerText)으로 채웁니다.
-    const columns = 14;
-    const perPage = 9;
-    const own = text || '따라 쓸 문장을 입력해 주세요.';
-    const ownRows = wrapTextToCells(own, columns).length;
-    const pageCount = Math.max(1, Math.ceil(ownRows / perPage));
-    const filled = wrapTextToCells(`${own} ${practiceFillerText(own)}`, columns).slice(0, pageCount * perPage);
-    while (filled.length < pageCount * perPage) filled.push([]);
+    // 칸·묶음 크기는 TRACE_SHEET, 줄 나누기는 traceSheetRows(사진 검사와 같은 함수)를 씁니다.
+    const { columns, perPage } = TRACE_SHEET;
+    const { rows: filled, ownRows, pageCount } = traceSheetRows(text);
+    const contentRef = worksheetContentRef(text);
     return Array.from({ length: pageCount }, (_, pageIndex) => sheetPage({
       kind: 'trace',
       title: '따라 쓰기 연습지',
@@ -2244,6 +2568,7 @@ function buildWorksheetHTML() {
       pages: pageCount,
       guide: '연한 글씨를 따라 쓰고, 바로 아래 칸에 혼자 한 번 더 써요. 빈칸은 띄어 쓰는 곳이에요.',
       source,
+      code: { kind: 'trace', level: 0, box: 0, page: pageIndex, ...contentRef },
       body: filled.slice(pageIndex * perPage, (pageIndex + 1) * perPage)
         .map((row) => `<div class="trace-pair" style="--cell:12.9mm">${sheetCellRow(row, columns, true)}${sheetCellRow([], columns)}</div>`).join(''),
       foot: ownRows < perPage * pageCount ? '고른 글 뒤에는 다른 연습 문장을 이어 두었어요 · 마침표·쉼표는 칸의 왼쪽 아래에 써요.' : '한 칸에 한 글자 · 마침표·쉼표는 칸의 왼쪽 아래에 써요.'
@@ -2252,20 +2577,16 @@ function buildWorksheetHTML() {
 
   if (type === 'square') {
     const ratio = squareSizeRatios.includes(Number(squareSizeSelect.value)) ? Number(squareSizeSelect.value) : 1;
-    // 위 '연습할 내용' 상자 14mm + 크기 안내 6.5mm + 사이 1.5mm를 뺀 217mm를 칸으로 꽉 채웁니다.
-    // 고른 단계 크기(13mm × 배율)에 가깝게 줄 수를 정한 뒤, 칸 크기를 조금 맞춰 아래 빈 곳이 남지 않게 합니다.
-    const target = 13 * ratio;
-    const gridHeight = SHEET_BODY.height - 22 - 0.5; // 0.5mm: 맨 아래 칸 테두리가 잘리지 않게
-    const columns = Math.floor(SHEET_BODY.width / target);
-    const rowCount = Math.ceil(gridHeight / target - 0.2);
-    const cell = Math.min(gridHeight / rowCount, (SHEET_BODY.width - 0.4) / columns);
+    const box = practiceTextBox(text, '쓰고 싶은 글을 한 칸에 한 글자씩 써 보세요.');
+    const { columns, rowCount, cell } = squareGridSpec(ratio, box.height);
     const level = squareSizeRatios.indexOf(ratio) + 1;
     return sheetPage({
       kind: 'square',
       title: '사각 칸 바른 글씨 공책',
       guide: '한 칸에 글자 하나씩, 점선 십자의 가운데에 맞춰 써요.',
       source,
-      body: `<p class="ws-text">${text ? `연습할 내용: ${escapeHTML(text)}` : '쓰고 싶은 글을 한 칸에 한 글자씩 써 보세요.'}</p>
+      code: { kind: 'square', level: level - 1, box: box.height - 14, page: 0, ...worksheetContentRef(text) },
+      body: `${box.html}
         <p class="ws-note">${level}단계 칸 · 한 칸 ${cell.toFixed(1)}mm · ${columns}칸 × ${rowCount}줄</p>
         <div class="ws-grid" style="--cell:${cell.toFixed(2)}mm">${Array.from({ length: rowCount }, () => sheetCellRow([], columns)).join('')}</div>`,
       foot: '또박또박 · 한 글자씩 천천히, 읽기 쉽게 써요.'
@@ -2332,13 +2653,14 @@ function buildWorksheetHTML() {
   }
 
   // 나만의 글씨 연습지: 연습할 내용 상자 + 13mm 줄 공책(가운데 점선)
-  const lineCount = Math.floor((SHEET_BODY.height - 18) / 13);
+  const box = practiceTextBox(text, '내가 쓰고 싶은 글을 자유롭게 써 보세요.');
+  const lineCount = Math.floor((SHEET_BODY.height - box.height - 4) / 13);
   return sheetPage({
     kind: 'blank',
     title: '나만의 글씨 연습지',
     guide: '줄 위에 글씨를 알맞은 크기로 써요. 가운데 점선까지 오는 글자 높이를 맞춰 봐요.',
     source,
-    body: `<p class="ws-text">${text ? `연습할 내용: ${escapeHTML(text)}` : '내가 쓰고 싶은 글을 자유롭게 써 보세요.'}</p><div class="ws-lines">${Array.from({ length: lineCount }, () => '<div class="sl"></div>').join('')}</div>`,
+    body: `${box.html}<div class="ws-lines">${Array.from({ length: lineCount }, () => '<div class="sl"></div>').join('')}</div>`,
     foot: '또박또박 · 한 글자씩 천천히, 읽기 쉽게 써요.'
   });
 }
@@ -2363,6 +2685,7 @@ function refreshWorksheet() {
   squareSizeField.classList.toggle('hidden', type !== 'square');
   if (type === 'weak' && !weakLetters.value && lastAnalysis?.weakCharacters?.length) weakLetters.value = lastAnalysis.weakCharacters.join('、 ');
   worksheetText.disabled = type === 'diagnostic' || type === 'weak' || worksheetPromptSelect.value !== 'custom';
+  updateWorksheetSaveButton();
   worksheetPreview.innerHTML = `<div class="ws-stack">${buildWorksheetHTML()}</div>`;
   const pages = worksheetPreview.querySelectorAll('.ws').length;
   if (worksheetPreviewCaption) worksheetPreviewCaption.textContent = `A4 미리보기 · ${pages}장 · 인쇄하면 이대로 나와요`;
@@ -2389,16 +2712,62 @@ worksheetTypeCards.forEach((card) => card.addEventListener('click', () => {
 worksheetType.addEventListener('change', refreshWorksheet);
 squareSizeSelect.addEventListener('change', refreshWorksheet);
 weakLetters.addEventListener('input', refreshWorksheet);
+// (2026-12-14) 내 문장을 '연습할 내용' 목록에 넣고, '직접 입력하기'로 돌아오면 전에 쓰던 글을 되살립니다.
+// 예전에는 다른 글을 골랐다 돌아오면 직접 쓴 글이 지워졌습니다(2.37).
+const WORKSHEET_CUSTOM_KEY = 'ttoBakWorksheetCustom';
+function worksheetSelectedText(value = worksheetPromptSelect.value) {
+  if (value.startsWith('my:')) return MySentences.get(value.slice(3))?.text || '';
+  return practiceContents[value]?.text;
+}
+function populateWorksheetPromptSelect() {
+  const current = worksheetPromptSelect.value;
+  worksheetPromptSelect.querySelector('#myWorksheetGroup')?.remove();
+  const saved = MySentences.list();
+  if (saved.length) {
+    const group = document.createElement('optgroup');
+    group.id = 'myWorksheetGroup';
+    group.label = '내 문장';
+    saved.forEach((item) => group.append(new Option(MySentences.label(item.text, 30), `my:${item.id}`)));
+    worksheetPromptSelect.insertBefore(group, worksheetPromptSelect.querySelector('option[value="custom"]'));
+  }
+  worksheetPromptSelect.value = current;
+  if (worksheetPromptSelect.value !== current) worksheetPromptSelect.value = 'custom';
+}
+function updateWorksheetSaveButton() {
+  const saveWorksheetTextButton = document.querySelector('#saveWorksheetText');
+  const text = worksheetText.value.trim();
+  const usesText = !['diagnostic', 'weak'].includes(worksheetType.value);
+  const saved = Boolean(text) && Boolean(MySentences.find(text));
+  saveWorksheetTextButton.hidden = !usesText || !text || MySentences.isBuiltin(text);
+  saveWorksheetTextButton.disabled = saved;
+  saveWorksheetTextButton.textContent = saved ? '내 문장에 있어요 ✓' : '내 문장에 저장';
+}
 worksheetPromptSelect.addEventListener('change', () => {
-  worksheetText.value = worksheetPromptSelect.value === 'custom' ? '' : (practiceContents[worksheetPromptSelect.value]?.text || '');
+  const value = worksheetPromptSelect.value;
+  worksheetText.value = value === 'custom' ? (localStorage.getItem(WORKSHEET_CUSTOM_KEY) || '') : (worksheetSelectedText(value) || '');
   refreshWorksheet();
 });
 worksheetText.addEventListener('input', () => {
-  const selectedText = practiceContents[worksheetPromptSelect.value]?.text;
-  if (worksheetText.value !== selectedText) worksheetPromptSelect.value = 'custom';
+  if (worksheetText.value !== worksheetSelectedText()) worksheetPromptSelect.value = 'custom';
+  if (worksheetPromptSelect.value === 'custom') localStorage.setItem(WORKSHEET_CUSTOM_KEY, worksheetText.value.slice(0, 2000));
   refreshWorksheet();
 });
+document.querySelector('#saveWorksheetText').addEventListener('click', () => {
+  const result = MySentences.add(worksheetText.value);
+  showToast(result.message);
+  if (result.ok) {
+    worksheetPromptSelect.value = `my:${result.item.id}`;
+    worksheetText.value = result.item.text;
+    refreshWorksheet();
+  }
+});
+window.addEventListener('mysentences-change', () => {
+  populateWorksheetPromptSelect();
+  updateWorksheetSaveButton();
+});
+populateWorksheetPromptSelect();
 document.querySelector('#printWorksheet').addEventListener('click', () => {
+  if (worksheetType.value === 'square' || worksheetType.value === 'trace') PrintedSheets.remember(worksheetText.value.trim());
   printDocument({ kind: 'fixed', fileName: `또박또박-연습지-${new Date().toISOString().slice(0, 10)}.pdf`, build: buildWorksheetHTML });
 });
 
@@ -2885,20 +3254,99 @@ updatePenUI();
 // ---------- 따라 쓸 문장 바꾸기 ----------
 const promptSelect = document.querySelector('#promptSelect');
 const promptElement = document.querySelector('#practicePrompt');
-const extraPromptSentences = ['하늘이 맑고 푸릅니다.', '나무에 작은 새가 앉았어요.', '바른 글씨는 마음을 전해요.', '오늘도 즐겁게 공부해요.', '맛있는 김치찌개를 먹었다.'];
 const promptChoices = [
   ...Object.values(practiceContents).filter((item) => item.author === '연습 문장').map((item) => item.text),
   ...extraPromptSentences
 ];
+// 따라 쓸 문장은 한 줄로 보여 주므로 내 문장의 줄바꿈은 빈칸으로 바꿉니다.
+const promptTextOf = (text) => String(text || '').replace(/\s*\n\s*/g, ' ').trim();
+const PROMPT_MAX_LENGTH = 80;
 function populatePromptSelect() {
   promptSelect.replaceChildren(new Option('문장 바꾸기', ''));
   promptChoices.forEach((text) => promptSelect.append(new Option(text, text)));
+  const saved = MySentences.list();
+  if (saved.length) {
+    const group = document.createElement('optgroup');
+    group.label = '내 문장';
+    saved.forEach((item) => group.append(new Option(MySentences.label(item.text, 30), `my:${item.id}`)));
+    promptSelect.append(group);
+  }
   promptSelect.append(new Option('직접 쓰기…', 'custom'));
 }
 function syncPromptSelect() {
   const current = promptElement.textContent.trim();
-  promptSelect.value = promptChoices.includes(current) && !practicingCharacter ? current : '';
+  const saved = MySentences.find(current);
+  promptSelect.value = practicingCharacter ? '' : promptChoices.includes(current) ? current : saved ? `my:${saved.id}` : '';
+  updatePromptSaveButton();
 }
+// (2026-12-14) 따라 쓸 문장 옆 '내 문장에 저장' 단추. 기본 문장·한 글자 연습일 때는 숨기고, 저장된 문장이면 눌린 모양(다시 누르면 빼기)입니다.
+const promptSaveButton = document.querySelector('#savePromptButton');
+function updatePromptSaveButton() {
+  const current = promptElement.textContent.trim();
+  const editing = promptElement.contentEditable === 'true';
+  promptSaveButton.hidden = editing || practicingCharacter || !current || MySentences.isBuiltin(current);
+  const saved = Boolean(MySentences.find(current));
+  promptSaveButton.setAttribute('aria-pressed', String(saved));
+  promptSaveButton.setAttribute('aria-label', saved ? '내 문장에서 빼기' : '내 문장에 저장');
+  promptSaveButton.title = saved ? '내 문장에 저장되어 있어요 · 누르면 빼요' : '내 문장에 저장';
+}
+promptSaveButton.addEventListener('click', () => {
+  const current = promptElement.textContent.trim();
+  const saved = MySentences.find(current);
+  if (saved) {
+    MySentences.remove(saved.id);
+    showToast('내 문장에서 뺐어요.');
+    return;
+  }
+  showToast(MySentences.add(current).message);
+});
+window.addEventListener('mysentences-change', () => {
+  populatePromptSelect();
+  syncPromptSelect();
+});
+
+// 설정 › 내 문장: 새로 저장하고, 안 쓰는 문장을 지웁니다. 글은 textContent로만 넣습니다(사용자 입력이라 HTML로 넣지 않음).
+function renderMySentenceSettings() {
+  const list = document.querySelector('#mySentenceList');
+  const saved = MySentences.list();
+  document.querySelector('#mySentencesCount').textContent = `${saved.length}/${MY_SENTENCES_MAX}`;
+  if (!saved.length) {
+    const empty = document.createElement('li');
+    empty.className = 'empty';
+    empty.textContent = '아직 저장한 문장이 없어요.';
+    list.replaceChildren(empty);
+    return;
+  }
+  list.replaceChildren(...saved.map((item) => {
+    const row = document.createElement('li');
+    const text = document.createElement('span');
+    text.textContent = item.text;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'link-button';
+    remove.dataset.id = item.id;
+    remove.textContent = '지우기';
+    remove.setAttribute('aria-label', `${MySentences.label(item.text, 20)} 지우기`);
+    row.append(text, remove);
+    return row;
+  }));
+}
+document.querySelector('#mySentenceAdd').addEventListener('click', () => {
+  const input = document.querySelector('#mySentenceInput');
+  const result = MySentences.add(input.value);
+  showToast(result.message);
+  if (result.ok) input.value = '';
+});
+document.querySelector('#mySentenceList').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-id]');
+  if (!button) return;
+  const item = MySentences.get(button.dataset.id);
+  if (!item || !window.confirm(`이 문장을 내 문장에서 지울까요?\n\n${MySentences.label(item.text, 60)}`)) return;
+  MySentences.remove(item.id);
+  showToast('내 문장에서 지웠어요.');
+});
+window.addEventListener('mysentences-change', renderMySentenceSettings);
+renderMySentenceSettings();
 function setPracticePrompt(text) {
   promptElement.textContent = text;
   practicingCharacter = false;
@@ -2908,8 +3356,12 @@ function setPracticePrompt(text) {
 function finishPromptEditing() {
   if (promptElement.contentEditable !== 'true') return;
   promptElement.contentEditable = 'false';
-  const text = promptElement.textContent.replace(/\s+/g, ' ').trim().slice(0, 80);
+  const typed = promptElement.textContent.replace(/\s+/g, ' ').trim();
+  const text = typed.slice(0, PROMPT_MAX_LENGTH);
   setPracticePrompt(text || promptElement.dataset.previous || '봄이 오면 꽃이 핍니다.');
+  // (2026-12-14) 예전에는 80자를 넘으면 말없이 잘랐습니다. 이제 알려 주고, 새 문장이면 저장 단추를 알려 줍니다.
+  if (typed.length > PROMPT_MAX_LENGTH) showToast(`따라 쓸 문장은 ${PROMPT_MAX_LENGTH}자까지예요. 뒷부분 ${typed.length - PROMPT_MAX_LENGTH}자는 빠졌어요. 긴 글은 연습지로 인쇄해 연습해요.`);
+  else if (text && !MySentences.isBuiltin(text) && !MySentences.find(text)) showToast('문장을 바꿨어요. 옆의 책갈피 단추를 누르면 내 문장에 저장돼요.');
 }
 promptSelect.addEventListener('change', () => {
   if (promptSelect.value === 'custom') {
@@ -2917,6 +3369,9 @@ promptSelect.addEventListener('change', () => {
     practicingCharacter = false;
     document.querySelector('#practiceGuideOverlay').classList.add('hidden');
     promptElement.contentEditable = 'true';
+    promptCard.classList.add('expanded'); // 고치는 동안에는 문장 전체가 보이게
+    updatePromptSaveButton();
+    updatePromptMore();
     promptElement.focus();
     const range = document.createRange();
     range.selectNodeContents(promptElement);
@@ -2924,6 +3379,11 @@ promptSelect.addEventListener('change', () => {
     window.getSelection()?.addRange(range);
     showToast('따라 쓸 문장을 고친 뒤 Enter를 누르세요.');
     promptSelect.value = '';
+    return;
+  }
+  if (promptSelect.value.startsWith('my:')) {
+    const item = MySentences.get(promptSelect.value.slice(3));
+    if (item) setPracticePrompt(promptTextOf(item.text));
     return;
   }
   if (promptSelect.value) setPracticePrompt(promptSelect.value);
@@ -2937,16 +3397,34 @@ promptElement.addEventListener('keydown', (event) => {
 promptElement.addEventListener('blur', finishPromptEditing);
 // 따라 쓸 문장 길이에 맞춰 카드 모양을 바꿉니다(긴 문장은 작게, 3줄 접기).
 const promptCard = document.querySelector('.prompt-card');
+// (2026-12-14) 3줄을 넘어 접힌 문장은 예전에는 마우스를 올려야 보이는 안내뿐이라 태블릿·폰에서 뒷부분이 빠진 것처럼 보였습니다(2.37).
+// 이제 실제로 잘렸을 때만 '전체 보기' 단추를 보여 줍니다.
+const promptMoreButton = document.querySelector('#promptMore');
+function updatePromptMore() {
+  const expanded = promptCard.classList.contains('expanded');
+  const clipped = promptCard.classList.contains('long') && promptElement.contentEditable !== 'true'
+    && (expanded || promptElement.scrollHeight > promptElement.clientHeight + 2);
+  promptMoreButton.hidden = !clipped;
+  promptMoreButton.textContent = expanded ? '접기' : '전체 보기';
+  promptMoreButton.setAttribute('aria-expanded', String(expanded));
+}
 function updatePromptLength() {
   const long = promptElement.textContent.trim().length > 24;
   promptCard.classList.toggle('long', long);
   if (!long) promptCard.classList.remove('expanded');
   promptElement.title = long ? '눌러서 문장 전체 보기' : '';
+  updatePromptSaveButton();
+  requestAnimationFrame(updatePromptMore);
 }
 new MutationObserver(updatePromptLength).observe(promptElement, { childList: true, characterData: true, subtree: true });
-promptElement.addEventListener('click', () => {
-  if (promptCard.classList.contains('long') && promptElement.contentEditable !== 'true') promptCard.classList.toggle('expanded');
-});
+function togglePromptExpanded() {
+  if (!promptCard.classList.contains('long') || promptElement.contentEditable === 'true') return;
+  promptCard.classList.toggle('expanded');
+  updatePromptMore();
+}
+promptElement.addEventListener('click', togglePromptExpanded);
+promptMoreButton.addEventListener('click', togglePromptExpanded);
+window.addEventListener('resize', () => requestAnimationFrame(updatePromptMore));
 populatePromptSelect();
 syncPromptSelect();
 updatePromptLength();

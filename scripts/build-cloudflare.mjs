@@ -10,7 +10,7 @@ await rm(dist, { recursive: true, force: true });
 await mkdir(join(dist, 'assets'), { recursive: true });
 await mkdir(join(dist, 'ai-images'), { recursive: true });
 
-for (const file of ['index.html', 'styles.css', 'worksheet.css', 'korean-check.js', 'ink-guard.js', 'pdf-export.js', 'qr-code.js', 'app.js', 'challenge.js', 'paddle-runtime.js']) {
+for (const file of ['index.html', 'styles.css', 'worksheet.css', 'korean-check.js', 'ink-guard.js', 'pdf-export.js', 'qr-code.js', 'app.js', 'challenge.js', 'worksheet-scan.js', 'paddle-runtime.js']) {
   await cp(join(root, file), join(dist, file));
 }
 const paddleAssets = join(root, 'node_modules/@paddleocr/paddleocr-js/dist/assets');

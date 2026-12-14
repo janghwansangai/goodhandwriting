@@ -106,6 +106,7 @@ async function handleRequest(req, res) {
     ['/qr-code.js', 'qr-code.js'],
     ['/app.js', 'app.js'],
     ['/challenge.js', 'challenge.js'],
+    ['/worksheet-scan.js', 'worksheet-scan.js'],
     ['/paddle-runtime.js', 'paddle-runtime.js']
   ]);
   // PaddleOCR worker 파일 이름의 해시는 패키지 버전마다 바뀔 수 있어 패턴으로 받습니다. (패턴이라 경로 이탈 불가)

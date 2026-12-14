@@ -415,6 +415,9 @@ dialog::backdrop { background: rgb(20 28 23 / 45%); }
 @media (max-width: 599px) {
   .card { padding: 16px; }
   .prompt-card { flex-direction: column; align-items: stretch; padding: 14px; }
+  /* (2026-12-14) 세로 배치에서는 줄바꿈(wrap)·100% 기준을 끕니다. 켜 두면 25자 넘는 문장일 때 단추 줄이 오른쪽 화면 밖으로 밀려 났습니다. */
+  .prompt-card.long { flex-wrap: nowrap; }
+  .prompt-card.long .prompt-text { flex-basis: auto; }
   .prompt-actions { justify-content: space-between; }
   .select-chip, .select-chip select { flex: 1; max-width: none; }
   .board-card { padding: 10px; }
@@ -514,7 +517,12 @@ dialog::backdrop { background: rgb(20 28 23 / 45%); }
 /* 칸: 오른쪽·아래 선만 그리고 줄 왼쪽·묶음 위쪽 선을 더해 선이 두 겹이 되지 않게 합니다. */
 .ws .sr { display: flex; width: max-content; border-left: .3mm solid #9fc3a8; }
 .ws .sr:first-child { border-top: .3mm solid #9fc3a8; }
-.ws .sc { display: grid; flex: none; place-items: center; width: var(--cell); height: var(--cell); border-right: .3mm solid #9fc3a8; border-bottom: .3mm solid #9fc3a8; background: linear-gradient(#dfece3, #dfece3) center / 100% .2mm no-repeat, linear-gradient(#dfece3, #dfece3) center / .2mm 100% no-repeat; font-size: calc(var(--cell) * .62); font-weight: 400; line-height: 1; }
+.ws .sc { display: grid; flex: none; place-items: center; width: var(--cell); height: var(--cell); position: relative; isolation: isolate; border-right: .3mm solid #9fc3a8; border-bottom: .3mm solid #9fc3a8; font-size: calc(var(--cell) * .62); font-weight: 400; line-height: 1; }
+/* (2026-12-14) 가운데 점선 십자: 예전에는 0.2mm 그라데이션 배경으로 그려 인쇄기에 따라 어떤 열은 선이 사라졌습니다(2.37).
+   테두리로 그린 점선은 인쇄기가 항상 최소 한 점 이상으로 찍습니다. 본보기 글자 뒤(z-index -1)에 깔립니다. */
+.ws .sc::before, .ws .sc::after, .challenge-sheet .cs-cell::before, .challenge-sheet .cs-cell::after { content: ''; position: absolute; z-index: -1; pointer-events: none; }
+.ws .sc::before, .challenge-sheet .cs-cell::before { left: 50%; top: 0; bottom: 0; border-left: .25mm dashed #bcd6c3; transform: translateX(-50%); }
+.ws .sc::after, .challenge-sheet .cs-cell::after { top: 50%; left: 0; right: 0; border-top: .25mm dashed #bcd6c3; transform: translateY(-50%); }
 .ws .sc.g { color: #c3d6c8; }
 /* 원고지 쓰기: 마침표·쉼표는 칸의 왼쪽 아래 */
 .ws .sc.p { place-items: end start; padding: 0 0 calc(var(--cell) * .06) calc(var(--cell) * .2); }
@@ -523,9 +531,16 @@ dialog::backdrop { background: rgb(20 28 23 / 45%); }
 .ws-text { display: -webkit-box; flex: none; height: 14mm; margin: 0; padding: 0 3mm; overflow: hidden; border-radius: 2mm; background: #f4f7f3; font-size: 10.5pt; line-height: 7mm; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .ws-note { flex: none; height: 5mm; margin: 1.5mm 0 0; color: #8a978d; font-size: 7.5pt; line-height: 5mm; text-align: center; }
 .ws-square .ws-body { justify-content: flex-start; }
+/* (2026-12-14, 2.37) 연습지 표시: 네 모서리 검은 네모 + 맨 위 번호 띠(app.js WorksheetCode). 쪽 가장자리 여백에만 찍혀 칸·글과 겹치지 않습니다.
+   사진 검사(worksheet-scan.js)가 이 위치를 mm로 알고 있으니 바꾸지 마세요. */
+.ws { position: relative; }
+.ws-marks { position: absolute; inset: 0; pointer-events: none; }
+.ws-marks i { position: absolute; display: block; background: #000; }
+.ws-mark { width: 6mm; height: 6mm; }
 .ws-grid { display: flex; flex-direction: column; align-items: center; margin-top: 1.5mm; }
 .ws-lines { display: flex; flex: 1; flex-direction: column; justify-content: flex-end; margin-top: 4mm; }
-.ws-lines .sl { flex: none; height: 13mm; border-bottom: .3mm solid #9fc3a8; background: linear-gradient(to right, #d6e4da 50%, transparent 0) left 50% / 2.4mm .2mm repeat-x; }
+.ws-lines .sl { position: relative; flex: none; height: 13mm; border-bottom: .3mm solid #9fc3a8; }
+.ws-lines .sl::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; border-top: .25mm dashed #bcd6c3; }
 .weak-unit { display: flex; align-items: center; gap: 3mm; }
 .weak-tile { display: grid; flex: none; place-items: center; align-content: center; width: 20mm; height: calc(var(--cell) * 2); border-radius: 2mm; background: #eef5f0; }
 .weak-tile small { color: #6f8a77; font-size: 7pt; }
@@ -556,7 +571,7 @@ dialog::backdrop { background: rgb(20 28 23 / 45%); }
 .challenge-sheet .cs-target { display: -webkit-box; margin: 2mm 0 0; overflow: hidden; font-size: 12pt; font-weight: 700; line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .challenge-sheet .cs-model { width: 13mm; height: 7mm; color: #a6d1b2; font-size: 13pt; line-height: 7mm; text-align: center; }
 .challenge-sheet .cs-space { color: #b9dcc2; font-size: 10pt; }
-.challenge-sheet .cs-cell { width: 13mm; height: 13mm; border: .3mm solid #a9cdb1; border-right: 0; background: linear-gradient(#e2efe5, #e2efe5) center / 100% .2mm no-repeat, linear-gradient(#e2efe5, #e2efe5) center / .2mm 100% no-repeat; }
+.challenge-sheet .cs-cell { isolation: isolate; width: 13mm; height: 13mm; border: .3mm solid #a9cdb1; border-right: 0; }
 .challenge-sheet .cs-cell.last { border-right: .3mm solid #a9cdb1; }
 /* 채점하지 않는 연습 칸: 점선 구분선 아래, 조금 더 옅게 */
 .challenge-sheet .cs-practice-label { position: absolute; height: 6mm; padding-top: 1.6mm; border-top: .3mm dashed #b9c7bd; color: #8a978d; font-size: 8pt; text-align: center; }
@@ -668,3 +683,34 @@ html:has(dialog[open]) { overflow: hidden; overscroll-behavior: none; }
 .ask-ai-note { color: var(--muted); font-size: 12.5px; line-height: 1.5; }
 @media (pointer: coarse) { .ask-ai-body textarea { font-size: 16px; } }
 
+
+/* ---------- 내 문장 (2026-12-14, 2.37) ---------- */
+.btn.ghost { border-color: var(--line-strong); background: var(--surface); color: var(--ink); }
+.btn.ghost:hover:not(:disabled) { background: var(--surface-2); }
+.prompt-save[aria-pressed="true"] svg { fill: currentColor; }
+.prompt-more { min-height: 32px; margin-top: 2px; padding: 0; font-size: 14px; }
+.field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 36px; }
+.field-head > label { font-size: 14px; font-weight: 700; }
+.challenge-my-pick { display: grid; gap: 6px; margin-top: 10px; font-size: 14px; font-weight: 700; }
+.challenge-custom-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.setting-group h3 small { color: var(--muted); font-size: 13px; font-weight: 600; }
+.my-sentence-add { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: end; margin-top: 10px; }
+.my-sentence-list { display: grid; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; }
+.my-sentence-list li { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.my-sentence-list li > span { flex: 1; min-width: 0; font-size: 14.5px; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
+.my-sentence-list li.empty { justify-content: center; padding: 10px; border-style: dashed; color: var(--muted); font-size: 14px; }
+
+/* ---------- 다 쓴 연습지 검사 (2026-12-14, 2.37) ---------- */
+.worksheet-check { margin-top: 18px; }
+.worksheet-check-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 18px; }
+.worksheet-check-head h2 { margin: 0 0 4px; }
+.worksheet-check-head p { max-width: 640px; margin: 0; }
+.worksheet-check-result { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
+.worksheet-units li strong { float: right; }
+.worksheet-units li small { color: var(--muted); }
+.worksheet-offtarget { margin: 0 0 16px; padding: 12px 14px; border-left: 3px solid #d64541; border-radius: var(--radius-sm); background: #fdf1f0; }
+.worksheet-offtarget p { margin: 4px 0; color: #8f2a24; word-break: keep-all; }
+.worksheet-pick { display: grid; gap: 10px; }
+.worksheet-pick h2 { margin: 0; }
+.worksheet-pick textarea { width: 100%; }
+.worksheet-check-result .result-images img { max-height: 520px; }
