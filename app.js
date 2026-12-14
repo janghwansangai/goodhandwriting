@@ -722,6 +722,22 @@ function writingScore(match, read) {
   return Math.round(match * (0.6 + 0.4 * (read / 100)));
 }
 
+// (2026-12-14, 2.39) 같은 문장을 여러 번 이어 쓴 글: 한 번씩 나눠 견주고(연습지 검사와 같은 방법) 가장 잘 맞는 번을 문장 일치로 씁니다.
+// 연습지 머리말(‘연습할 내용: …’)까지 읽힌 사진은 인쇄된 문장이 한 번으로 셈해지므로 쓰지 않습니다.
+const WORKSHEET_HEADER_PATTERN = /연습할\s*내용|칸\s*[×x]?\s*\d+\s*줄|바른\s*글씨\s*공책|따라\s*쓰기\s*연습지|나만의\s*글씨\s*연습지/;
+function repeatedMatch(target, recognized) {
+  const goal = [...comparisonText(target)];
+  const read = [...comparisonText(recognized)];
+  if (!window.WorksheetScan || goal.length < 2 || read.length < goal.length * 1.6 || WORKSHEET_HEADER_PATTERN.test(String(recognized || ''))) return null;
+  const { repetitions } = WorksheetScan.alignRepetitions(read, goal);
+  const tolerance = Math.floor(goal.length * 0.12);
+  const scores = repetitions
+    .filter((item) => goal.length - item.end <= tolerance)
+    .map((item) => Math.max(0, 1 - (item.sub + item.ins + item.del + goal.length - item.end) / goal.length));
+  if (scores.length < 2) return null;
+  return { count: scores.length, best: Math.round(Math.max(...scores) * 100) };
+}
+
 function matchForAnalysis(analysis) {
   if (!analysis) return null;
   if (analysis.mode === '태블릿 연습') {
@@ -731,7 +747,10 @@ function matchForAnalysis(analysis) {
     return candidates.length ? Math.max(...candidates) : null;
   }
   if (analysis.practiceCharacter) return practiceMatchPercent(analysis.practiceCharacter, analysis.text);
-  return targetMatchPercent(analysis.target, analysis.text);
+  const single = targetMatchPercent(analysis.target, analysis.text);
+  const repeated = repeatedMatch(analysis.target, analysis.text);
+  analysis.repeatCount = repeated && repeated.best > (single ?? 0) ? repeated.count : 0;
+  return analysis.repeatCount ? repeated.best : single;
 }
 
 // 받침에 따라 조사를 고릅니다: withJosa('글자', '과/와') → '글자와'.
@@ -784,7 +803,7 @@ function showScore(analysis, detail = null) {
   setMeter('#confidenceBar', '#readValue', read);
   const what = analysis?.practiceCharacter ? `‘${analysis.practiceCharacter}’ 글자` : analysis?.mode === '태블릿 연습' ? '연습할 글' : '따라 쓸 문장';
   document.querySelector('#confidenceCopy').textContent = scoreMessage(match, read, what);
-  const note = hasTarget ? '점수는 문장 일치를 중심으로 읽힘을 더한 참고값이에요.' : '';
+  const note = hasTarget ? `${analysis?.repeatCount ? `같은 문장을 ${analysis.repeatCount}번 이어 썼어요. 한 번씩 나눠 견주고 가장 잘 맞는 번으로 문장 일치를 쟀어요. ` : ''}점수는 문장 일치를 중심으로 읽힘을 더한 참고값이에요.` : '';
   const scoreDetail = document.querySelector('#scoreDetail');
   scoreDetail.textContent = [detail, note].filter(Boolean).join(' ');
   scoreDetail.classList.toggle('hidden', !scoreDetail.textContent);
@@ -868,8 +887,9 @@ function setResult(data) {
   document.querySelector('#resultModeTag').classList.add('hidden');
   document.querySelector('#shapeFeedback').textContent = '읽힘과 모양은 달라요. ‘칸 연습’에서 글자 크기·가운데 맞춤·크기 고르기를 살펴볼 수 있어요.';
   // 표시가 없는 예전 연습지 사진: 인쇄된 머리말까지 읽혀 문장 일치가 낮게 나오므로 이유와 방법을 알려 줍니다(2.37).
-  if (/연습할\s*내용|칸\s*[×x]?\s*\d+\s*줄|바른\s*글씨\s*공책|따라\s*쓰기\s*연습지|나만의\s*글씨\s*연습지/.test(String(data.text || ''))) {
-    document.querySelector('#shapeFeedback').textContent = '인쇄한 연습지의 제목·안내 글까지 함께 읽혀서 문장 일치가 낮게 나왔어요. 새로 인쇄한 연습지(네 모서리에 검은 네모, 맨 위에 번호 띠가 있는 것)를 찍어 올리면 칸마다 정확하게 검사해요.';
+  // (2026-12-14, 2.39) 칸을 찾으면 이 길로 오지 않으므로, 여기 왔다면 사진에서 칸 선을 찾지 못한 것입니다.
+  if (WORKSHEET_HEADER_PATTERN.test(String(data.text || ''))) {
+    document.querySelector('#shapeFeedback').textContent = '인쇄한 연습지의 제목·안내 글까지 함께 읽혀서 문장 일치가 낮게 나왔어요. 사진에서 칸 선을 찾지 못해 칸마다 검사하지 못했어요. 종이 전체가 나오게, 칸 선이 또렷하게 보이도록 밝은 곳에서 다시 찍어 보세요. 새로 인쇄한 연습지(네 모서리에 검은 네모)는 더 정확하게 찾아요.';
   }
   document.querySelector('#recognizedEditor').value = text;
   renderWordChips(data.words);
@@ -1056,11 +1076,14 @@ async function runAnalysis(image = getCanvasImage()) {
   if (!image) return showToast('먼저 글씨를 쓰거나 사진을 올려주세요.');
   // (2026-12-14, 2.37) 네 모서리 네모와 번호 띠가 있는 연습지 사진이면 칸마다 살피는 '연습지 검사'로 보냅니다.
   // 사진 전체를 한꺼번에 읽으면 인쇄된 제목·안내 글까지 읽혀 문장 일치가 0%가 되었습니다.
+  // (2026-12-14, 2.39) 표시가 없는 예전 연습지·칸 공책도 칸 선을 찾아 같은 길로 보내고, 따라 쓸 문장을 연습할 글로 씁니다.
+  // 사진 전체를 한 문장과 견주면 여러 번 이어 쓴 글이 모두 '다른 글자'가 되어 문장 일치가 0%였습니다.
   if (image === uploadedImage && window.WorksheetScan) {
     const sheet = await WorksheetScan.identify(image).catch(() => null);
-    if (sheet) {
-      showToast('또박또박 연습지 사진이에요. 연습지 검사에서 칸마다 살펴볼게요.');
-      WorksheetScan.checkPhoto(image, { identified: sheet });
+    const grid = sheet ? null : await WorksheetScan.findGrid(image);
+    if (sheet || grid) {
+      showToast(sheet ? '또박또박 연습지 사진이에요. 연습지 검사에서 칸마다 살펴볼게요.' : '칸 공책 사진이에요. 연습지 검사에서 칸마다, 한 번씩 따로 살펴볼게요.');
+      WorksheetScan.checkPhoto(image, { identified: sheet || grid, target: document.querySelector('#practicePrompt').textContent.trim() });
       return;
     }
   }

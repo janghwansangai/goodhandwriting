@@ -68,6 +68,40 @@
     return rows.map((characters) => characters.map((character) => ({ ch: character, type: cellType(character) })));
   }
 
+  // (2026-12-14, 2.40) 도전지: 줄마다 끊어 쓰면 칸이 반 넘게 비어 쓰는 양이 적었습니다(2단계는 24칸 중 12칸만 씀).
+  // 원고지처럼 줄 끝까지 이어 쓰고(줄 첫머리에 오는 띄어쓰기 칸은 뺍니다), 8줄 안에 들어가는 만큼 문장을 통째로 되풀이합니다.
+  // 한 번도 다 들어가지 않는 긴 글은 들어가는 데까지만 씁니다. 화면에 쓰는 판(board)은 예전처럼 한 번만 씁니다.
+  function flowRows(characters, cols) {
+    const rows = [];
+    let current = [];
+    characters.forEach((character) => {
+      if (character === ' ' && !current.length) return;
+      current.push(character);
+      if (current.length === cols) {
+        rows.push(current);
+        current = [];
+      }
+    });
+    if (current.length) rows.push(current);
+    while (rows.length && rows[rows.length - 1].every((character) => character === ' ')) rows.pop();
+    return rows;
+  }
+  function sheetRows(challenge) {
+    const once = Array.from(challenge.lines.map((line) => String(line).replace(/\s+/g, ' ').trim()).filter(Boolean).join(' '));
+    let repeat = 1;
+    let best = flowRows(once, SHEET.cols);
+    for (let count = 2; count <= 20; count += 1) {
+      const rows = flowRows(Array.from({ length: count }, () => once.join('')).join(' ').split(''), SHEET.cols);
+      if (rows.length > SHEET.maxRows) break;
+      best = rows;
+      repeat = count;
+    }
+    return {
+      repeat,
+      rows: best.slice(0, SHEET.maxRows).map((characters) => characters.map((character) => ({ ch: character, type: cellType(character) })))
+    };
+  }
+
   // 채점 이미지(mm 기준) 안에서 칸의 위치
   function makeLayout(rows, cols, gridX, firstCellTop, width, height) {
     return {
@@ -265,8 +299,12 @@
     let strayInk = 0;
     const lineTolerance = 0.8 * scale;
     const horizontalLines = layout.rows.flatMap((_, row) => [layout.cellTop(row) * scale, layout.cellTop(row) * scale + cellPx]);
+    // (2026-12-14, 2.39) 연습지 사각 칸의 가운데 점선 십자(layout.centerGuides)도 선으로 봅니다.
+    // 그늘진 사진에서는 점선 조각이 글씨로 잡혀 글씨 읽기가 '오면-끌아'처럼 흐트러졌습니다.
+    if (layout.centerGuides) layout.rows.forEach((_, row) => horizontalLines.push((layout.cellTop(row) + layout.cell / 2) * scale));
+    const step = layout.centerGuides ? 0.5 : 1;
     const onGridLine = (x, y) => {
-      const column = Math.round((x / scale - layout.gridX) / layout.cell);
+      const column = Math.round((x / scale - layout.gridX) / (layout.cell * step)) * step;
       if (column >= 0 && column <= layout.cols && Math.abs(x - (layout.gridX + column * layout.cell) * scale) <= lineTolerance) return true;
       return horizontalLines.some((lineY) => Math.abs(y - lineY) <= lineTolerance);
     };
@@ -887,7 +925,7 @@
 
   // ---------- 도전지 인쇄 ----------
   function buildSheetHTML(challenge) {
-    const rows = wrapRows(challenge.lines, SHEET.cols).slice(0, SHEET.maxRows);
+    const { rows, repeat } = sheetRows(challenge);
     const markerHTML = Object.values(SHEET.markers).map(([x, y]) => `<div class="cs-marker" style="left:${x - SHEET.markerSize / 2}mm;top:${y - SHEET.markerSize / 2}mm"></div>`).join('');
     const rowsHTML = rows.map((row, rowIndex) => {
       const top = SHEET.gridY + rowIndex * SHEET.rowPitch;
@@ -920,7 +958,7 @@
       <div class="cs-head">
         <div class="cs-title">바른 글씨 도전지 <small>${escapeHTML(levelLabel(challenge))}</small></div>
         <div class="cs-meta">이름 <span></span> 날짜 <span></span></div>
-        <p class="cs-guide">연한 본보기 글자 바로 아래 칸에 한 글자씩 또박또박 써요. <b>∨</b> 표시가 있는 칸은 띄어 쓰는 곳이라 비워 둬요.<br>다 쓰면 <b>네 모서리의 검은 네모</b>가 모두 보이게 찍거나 스캔해서 올려요.</p>
+        <p class="cs-guide">연한 본보기 글자 바로 아래 칸에 한 글자씩 또박또박 써요. <b>∨</b> 표시가 있는 칸은 띄어 쓰는 곳이라 비워 둬요.<br>${repeat > 1 ? `문장을 줄 끝까지 이어 <b>${repeat}번</b> 써요. ` : ''}다 쓰면 <b>네 모서리의 검은 네모</b>가 모두 보이게 찍거나 스캔해서 올려요.</p>
         <p class="cs-target">${escapeHTML(challenge.lines.join(' '))}</p>
       </div>
       ${rowsHTML}${practiceHTML}
@@ -977,7 +1015,8 @@
       return;
     }
     const ocrText = String(ocr?.text || '').trim();
-    const target = targetTextOf(challenge);
+    // 도전지는 되풀이해 쓴 글 전체(칸의 본보기 글자)와 견줍니다(2.40). 한글만 견주므로 줄 끝에서 낱말이 나뉘어도 괜찮습니다.
+    const target = mode === '도전지' ? layout.rows.map((row) => row.map((cell) => cell.ch).join('')).join('') : targetTextOf(challenge);
     const result = scoreChallenge(analysis, ocrText, target);
     const resultImage = drawResultImage(baseImage, layout, analysis);
     const thumbnail = await shrinkDataURL(resultImage, 520);
@@ -1012,7 +1051,7 @@
       return;
     }
     const challenge = currentChallenge();
-    const rows = wrapRows(challenge.lines, SHEET.cols).slice(0, SHEET.maxRows);
+    const { rows } = sheetRows(challenge);
     showView('challenge');
     showProgress('도전지를 찾는 중이에요…');
     $('#challengeResult').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -1566,7 +1605,7 @@
 
   // 시험·점검용(브라우저 콘솔에서 호출)
   window.ChallengeEngine = {
-    SHEET, PX_PER_MM, CHALLENGES, WEIGHTS, LIMITS, MIN_INK, PASS_SCORE, wrapRows, sheetLayout, boardLayout, inkMask, analyzeCells, buildOcrCanvas, scoreChallenge, detectMarkers, chooseOrientation, rectifyScan, buildSheetHTML, gradeScan: (source) => runGrade(() => gradeScan(source)), paintBoard, board, openBoard,
+    SHEET, PX_PER_MM, CHALLENGES, WEIGHTS, LIMITS, MIN_INK, PASS_SCORE, wrapRows, sheetRows, sheetLayout, boardLayout, inkMask, analyzeCells, buildOcrCanvas, scoreChallenge, detectMarkers, chooseOrientation, rectifyScan, buildSheetHTML, gradeScan: (source) => runGrade(() => gradeScan(source)), paintBoard, board, openBoard,
     // 연습지 사진 검사(worksheet-scan.js)가 같은 사진 처리 도구를 씁니다.
     tools: { solveHomography, project, imageToData, loadImageElement, grayAndChroma, imageDataToCanvas, readFile, feedbackItems, cellType }
   };
