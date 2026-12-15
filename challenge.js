@@ -2,6 +2,7 @@
 // 도전지(A4)를 인쇄해 쓰고 스캔·사진을 올리거나, 화면 칸에 바로 써서 100점 만점으로 채점합니다. 90점 이상이면 도전 성공.
 // 점수는 연습을 돕는 참고 점수입니다(공식 평가 아님).
 // 기준: 읽힘 40 · 칸 안에 쓰기 20 · 크기와 가운데 맞춤 20 · 고른 크기 10 · 띄어쓰기와 빠짐없이 쓰기 10.
+// (2.42) 읽힘은 '얼마나 또렷하게 읽혔나'로 매기고, 본보기와 다르게 읽힌 글자는 점수 대신 말로 알려 줍니다(scoreChallenge의 contentAsFeedback).
 // app.js(일반 스크립트)의 함수(recognizeImageWithProvider, characterErrorRate, showToast, escapeHTML, allowPointer 등)를 함께 씁니다.
 (() => {
   'use strict';
@@ -47,25 +48,40 @@
   // 원고지처럼 한 글자에 한 칸, 띄어 쓰는 곳은 한 칸을 비웁니다. 줄 첫머리에는 빈칸을 두지 않습니다.
   function wrapRows(lines, cols) {
     const rows = [];
+    // 새 낱말로 시작하는 줄(첫 줄 빼고)은 앞 줄과 띄어 읽습니다(2.42, 읽힌 글을 칸에서 다시 맞출 때 씀).
+    const push = (characters, wordStart) => {
+      const row = characters.slice();
+      row.spaceBefore = wordStart && rows.length > 0;
+      rows.push(row);
+    };
     lines.forEach((line) => {
       const words = String(line).replace(/\s+/g, ' ').trim().split(' ').filter(Boolean).map((word) => Array.from(word));
       let current = [];
+      let currentStart = true;
       words.forEach((word) => {
         if (current.length && current.length + 1 + word.length <= cols) {
           current.push(' ', ...word);
           return;
         }
-        if (current.length) rows.push(current);
+        if (current.length) push(current, currentStart);
         let rest = word;
+        let start = true;
         while (rest.length > cols) {
-          rows.push(rest.slice(0, cols));
+          push(rest.slice(0, cols), start);
+          start = false;
           rest = rest.slice(cols);
         }
         current = rest;
+        currentStart = start;
       });
-      if (current.length) rows.push(current);
+      if (current.length) push(current, currentStart);
     });
-    return rows.map((characters) => characters.map((character) => ({ ch: character, type: cellType(character) })));
+    return rows.map(toCells);
+  }
+  function toCells(characters) {
+    const cells = characters.map((character) => ({ ch: character, type: cellType(character) }));
+    if (characters.spaceBefore && cells.length) cells[0].spaceBefore = true;
+    return cells;
   }
 
   // (2026-12-14, 2.40) 도전지: 줄마다 끊어 쓰면 칸이 반 넘게 비어 쓰는 양이 적었습니다(2단계는 24칸 중 12칸만 씀).
@@ -74,8 +90,14 @@
   function flowRows(characters, cols) {
     const rows = [];
     let current = [];
+    let droppedSpace = false;
     characters.forEach((character) => {
-      if (character === ' ' && !current.length) return;
+      if (character === ' ' && !current.length) {
+        droppedSpace = rows.length > 0; // 줄 첫머리에서 뺀 띄어쓰기 칸: 읽을 때는 앞 줄과 띄웁니다(2.42).
+        return;
+      }
+      if (!current.length && droppedSpace) current.spaceBefore = true;
+      droppedSpace = false;
       current.push(character);
       if (current.length === cols) {
         rows.push(current);
@@ -98,7 +120,7 @@
     }
     return {
       repeat,
-      rows: best.slice(0, SHEET.maxRows).map((characters) => characters.map((character) => ({ ch: character, type: cellType(character) })))
+      rows: best.slice(0, SHEET.maxRows).map(toCells)
     };
   }
 
@@ -120,7 +142,8 @@
   function sheetLayout(rows) {
     const width = SHEET.cols * SHEET.cell + 12;
     const height = 3 + rows.length * SHEET.rowPitch;
-    return makeLayout(rows, SHEET.cols, 6, 3 + SHEET.modelH, width, height);
+    // (2026-12-14, 2.42) 칸 위에 인쇄된 연한 본보기 글자·∨ 표시 띠(높이 modelH)를 analyzeCells가 글씨에서 뺍니다.
+    return { ...makeLayout(rows, SHEET.cols, 6, 3 + SHEET.modelH, width, height), modelAbove: SHEET.modelH };
   }
   // 화면에 쓰기: 여백 4mm
   function boardLayout(rows, cols) {
@@ -292,6 +315,7 @@
       c: column,
       ch: row[column]?.ch || '',
       type: row[column]?.type || 'none',
+      spaceBefore: Boolean(row[column]?.spaceBefore),
       comps: [],
       ink: 0,
       inside: 0
@@ -330,6 +354,14 @@
       if ((component.area <= 2.2 * Math.max(boxWidth, boxHeight) || component.area < boxWidth * boxHeight * 0.25) && gridLineShare(component) >= 0.85) return;
       const x = component.cx / scale;
       const y = component.cy / scale;
+      // (2026-12-14, 2.42) 도전지 본보기 띠: 칸 윗선보다 위(0.8mm 여유)에만 있는 덩어리는 인쇄된 본보기 글자나 ∨ 표시입니다.
+      // 실제 휴대폰 사진에서는 연한 본보기도 잉크로 잡혀, 칸마다 본보기와 학생 글씨가 한 글자로 묶였습니다.
+      // 그래서 모든 글자가 '칸 밖·가운데에서 벗어남'이 되고, 글씨 읽기에 본보기 줄이 섞여 순서가 뒤엉켰습니다(6단계 시 사진 14점).
+      if (layout.modelAbove) {
+        const bottom = (component.maxY + 1) / scale;
+        const minY = component.minY / scale;
+        if (layout.rows.some((_, row) => bottom <= layout.cellTop(row) + 0.8 && minY >= layout.cellTop(row) - layout.modelAbove - 1.5)) return;
+      }
       let rowIndex = -1;
       // 줄 사이가 붙은 칸(연습지 사각 칸)은 layout.rowAt으로 가장 가까운 줄을 고릅니다(2.37).
       if (layout.rowAt) rowIndex = layout.rowAt(y);
@@ -380,29 +412,46 @@
   }
 
   // 채점한 칸의 잉크만 줄별로 모아 OCR에 넘길 깨끗한 이미지를 만듭니다(칸선·본보기·먼지 제외).
+  // (2026-12-14, 2.42) 칸 자리 그대로 두면 글자 사이가 칸 너비만큼 떨어져 글씨 읽기 엔진이 글자를 통째로 놓쳤습니다(6단계 시 사진).
+  // 연습지 검사(worksheet-scan.js readSquareRows)처럼 한 줄의 글자를 바짝 붙이고(빈칸 자리만 0.55칸 띄움),
+  // 읽힌 낱말의 x 자리로 글자를 칸에 다시 짝짓습니다(readCells). 칸마다 무엇으로 읽혔는지 알아야 '다르게 읽힌 글자'를 말로 알려 줄 수 있습니다.
   function buildOcrCanvas(width, analysis, layout) {
     const scale = PX_PER_MM;
     const cellPx = layout.cell * scale;
     const pad = Math.round(0.3 * cellPx);
-    const rowHeight = Math.round(1.6 * cellPx);
-    const gap = Math.round(0.35 * cellPx);
-    const sourceLeft = Math.round(layout.gridX * scale) - pad;
+    const lineHeight = Math.round(1.6 * cellPx);
+    const gap = Math.round(0.9 * cellPx);
+    const near = Math.round(0.12 * cellPx);
+    const far = Math.round(0.55 * cellPx);
+    const lines = [];
+    analysis.cells.forEach((rowCells, rowIndex) => {
+      // (2026-12-14, 2.37) 본보기가 없는 칸(목표 뒤에 더 쓴 글자)은 읽지 않습니다. '더 쓴 칸'으로만 알려 줍니다.
+      const letters = rowCells.filter((cell) => cell.type !== 'none' && cell.ink >= MIN_INK && cell.box);
+      if (!letters.length) return;
+      let cursor = pad;
+      const slots = letters.map((cell, index) => {
+        if (index) cursor += cell.c > letters[index - 1].c + 1 ? far : near;
+        const slot = { cell, x0: cursor, x1: cursor + (cell.box.maxX - cell.box.minX), shift: cursor - cell.box.minX };
+        cursor = slot.x1;
+        return slot;
+      });
+      lines.push({ rowIndex, slots, right: cursor });
+    });
     const canvas = document.createElement('canvas');
-    canvas.width = Math.round(layout.cols * cellPx) + pad * 4;
-    canvas.height = layout.rows.length * (rowHeight + gap) + pad * 2;
+    canvas.width = Math.max(4 * pad, ...lines.map((line) => line.right + pad * 2));
+    canvas.height = Math.max(1, lines.length) * (lineHeight + gap) + pad * 2;
     const context = canvas.getContext('2d');
     const image = context.createImageData(canvas.width, canvas.height);
     image.data.fill(255);
-    analysis.cells.forEach((rowCells, rowIndex) => {
-      const sourceTop = Math.round(layout.cellTop(rowIndex) * scale) - pad;
-      const targetTop = pad + rowIndex * (rowHeight + gap);
-      // (2026-12-14, 2.37) 본보기가 없는 칸(목표 뒤에 더 쓴 글자)은 읽지 않습니다. '더 쓴 칸'으로만 알려 줍니다.
-      rowCells.filter((cell) => cell.type !== 'none').forEach((cell) => cell.comps.forEach((component) => {
+    lines.forEach((line, lineIndex) => {
+      const sourceTop = Math.round(layout.cellTop(line.rowIndex) * scale);
+      const targetTop = pad + lineIndex * (lineHeight + gap) + Math.round(0.3 * cellPx);
+      line.slots.forEach((slot) => slot.cell.comps.forEach((component) => {
         for (let k = component.start; k < component.end; k += 1) {
           const index = analysis.order[k];
           const x = index % width;
           const y = (index - x) / width;
-          const tx = x - sourceLeft + pad;
+          const tx = x + slot.shift;
           const ty = y - sourceTop + targetTop;
           if (tx < 0 || ty < 0 || tx >= canvas.width || ty >= canvas.height) continue;
           const offset = (ty * canvas.width + tx) * 4;
@@ -413,19 +462,82 @@
       }));
     });
     context.putImageData(image, 0, 0);
+    canvas.reading = { lines, pad, lineHeight, gap, cellPx };
     return canvas;
   }
 
-  const clamp01 = (value) => Math.max(0, Math.min(1, value));
+  // 읽힌 낱말(poly 위치)을 줄·칸에 나눠 cell.read(읽힌 한글)·cell.readConf(확신도)에 적습니다.
+  // 위치를 주지 않는 엔진(기기 내 Tesseract 등)이면 false를 돌려주고, 채점은 읽힌 글 전체로 어림합니다.
+  function readCells(ocr, canvas) {
+    const reading = canvas.reading;
+    const placed = (ocr?.words || []).filter((word) => Array.isArray(word.poly) && word.poly.length);
+    if (!reading || !placed.length) return false;
+    const { lines, pad, lineHeight, gap, cellPx } = reading;
+    const yScale = ocr.imageSize?.height ? canvas.height / ocr.imageSize.height : 1;
+    const xScale = ocr.imageSize?.width ? canvas.width / ocr.imageSize.width : yScale;
+    const fallbackConf = Number.isFinite(ocr.confidence) ? ocr.confidence : 0.7;
+    const words = lines.map(() => []);
+    placed.forEach((word) => {
+      const xs = word.poly.map((point) => point[0]);
+      const ys = word.poly.map((point) => point[1]);
+      const cy = ((Math.min(...ys) + Math.max(...ys)) / 2) * yScale;
+      const line = Math.max(0, Math.min(lines.length - 1, Math.floor((cy - pad) / (lineHeight + gap))));
+      words[line]?.push({ text: word.text, conf: Number.isFinite(word.confidence) ? word.confidence : fallbackConf, x0: Math.min(...xs) * xScale, x1: Math.max(...xs) * xScale });
+    });
+    const centerOf = (slot) => (slot.x0 + slot.x1) / 2;
+    lines.forEach((line, index) => {
+      line.slots.forEach((slot) => { slot.cell.read = ''; slot.cell.readConf = null; });
+      words[index].sort((a, b) => a.x0 - b.x0).forEach((word) => {
+        const characters = Array.from(String(word.text || '')).filter((character) => /[가-힣]/.test(character));
+        if (!characters.length) return;
+        const margin = 0.3 * cellPx;
+        const inside = line.slots.filter((slot) => centerOf(slot) >= word.x0 - margin && centerOf(slot) <= word.x1 + margin);
+        const candidates = inside.length ? inside : line.slots;
+        characters.forEach((character, k) => {
+          let slot;
+          if (characters.length === inside.length) slot = inside[k];
+          else {
+            const x = word.x0 + ((k + 0.5) * (word.x1 - word.x0)) / characters.length;
+            slot = candidates.reduce((best, item) => (Math.abs(centerOf(item) - x) < Math.abs(centerOf(best) - x) ? item : best));
+          }
+          slot.cell.read += character;
+          slot.cell.readConf = slot.cell.readConf === null ? word.conf : Math.min(slot.cell.readConf, word.conf);
+        });
+      });
+    });
+    return true;
+  }
 
-  function scoreChallenge(analysis, ocrText, targetText) {
+  // 칸 순서대로 글을 이어 붙입니다. 줄 첫머리에서 뺀 띄어쓰기는 다시 넣어, 줄이 바뀐 곳이 띄어쓰기 잘못으로 보이지 않게 합니다.
+  function cellsText(cells, pick) {
+    let text = '';
+    cells.forEach((row) => row.forEach((cell, index) => {
+      if (cell.type === 'none') return;
+      if (index === 0 && cell.spaceBefore && text && !text.endsWith(' ')) text += ' ';
+      text += pick(cell);
+    }));
+    return text.replace(/\s+/g, ' ').trim();
+  }
+  // 읽힌 글: 글자 칸은 읽힌 글자(비었거나 못 읽으면 없음), ∨ 칸은 비었으면 띄어쓰기, 무언가 썼으면 읽힌 글자.
+  const readTextOf = (cells) => cellsText(cells, (cell) => (cell.type === 'space' ? (cell.read || ' ') : cell.type === 'mark' ? '' : (cell.read || '')));
+  const targetTextOfCells = (cells) => cellsText(cells, (cell) => cell.ch);
+
+  const clamp01 = (value) => Math.max(0, Math.min(1, value));
+  // (2026-12-14, 2.42) 쓴 글자를 평균 85% 넘게 또렷하게 읽으면 읽힘 점수를 다 줍니다.
+  const READ_FULL = 0.85;
+
+  // options.contentAsFeedback (2.42, 도전 채점): 읽힘 점수는 '글씨가 얼마나 또렷하게 읽혔나'로 매기고,
+  // 본보기와 다르게 읽힌 글자는 점수를 깎지 않고 말로 알려 줍니다. 칸 안·모양·고르기·띄어쓰기 점수도 문장 일치로 줄이지 않습니다.
+  // 옵션이 없으면 예전처럼(연습지 검사의 따라 쓰기 줄) 읽힘 = 1 − 글자 오류율이고, 모양 점수를 문장 일치로 묶습니다.
+  function scoreChallenge(analysis, ocrText, targetText, options = {}) {
     const all = analysis.cells.flat();
     const hangul = all.filter((cell) => cell.type === 'hangul');
     const written = hangul.filter((cell) => cell.ink >= MIN_INK && cell.box);
     const inked = all.filter((cell) => cell.ink >= MIN_INK);
     if (!inked.length) return { empty: true, total: 0, parts: null };
     const cer = characterErrorRate(targetText, ocrText);
-    const read = WEIGHTS.read * clamp01(1 - (cer ?? 1));
+    const contentAsFeedback = Boolean(options.contentAsFeedback);
+    const perCell = contentAsFeedback && written.some((cell) => typeof cell.read === 'string');
     const inkTotal = inked.reduce((sum, cell) => sum + cell.ink, 0);
     const insideTotal = inked.reduce((sum, cell) => sum + cell.inside, 0);
     const insideRatio = inkTotal ? insideTotal / inkTotal : 0;
@@ -458,27 +570,63 @@
       }
     });
     const spacing = needed ? WEIGHTS.spacing * (matched / needed) : 0;
-    // (2026-12-14, 2.37) 문장 일치로 점수 묶기: 다른 문장을 칸에 맞춰 써도 예전에는 모양 점수 60점을 받았습니다.
-    // 일치 90% 이상이면 모양 점수를 다 주고, 40% 이하면 주지 않으며, 그 사이는 비례해 줄입니다(엔진이 한두 글자 잘못 읽는 것은 봐줍니다).
-    // 다른 글인지는 '쓴 칸'의 본보기 글자와 읽힌 글을 견주어 정합니다. 빈칸은 미완성으로 따로 다루므로 여기서는 두 번 깎지 않습니다.
     const match = clamp01(1 - (cer ?? 1));
     const writtenTarget = all.filter((cell) => (cell.type === 'hangul' || cell.type === 'other') && cell.ink >= MIN_INK).map((cell) => cell.ch).join('');
     const writtenCer = writtenTarget ? characterErrorRate(writtenTarget, ocrText) : null;
-    const writtenMatch = clamp01(1 - (writtenCer ?? 1));
-    const matchFactor = clamp01((writtenMatch - 0.4) / 0.5);
+    let writtenMatch = clamp01(1 - (writtenCer ?? 1));
+    let read;
+    let matchFactor;
+    let misread = [];
+    let unreadCells = [];
+    if (contentAsFeedback) {
+      // (2026-12-14, 2.42) 바르게 쓴 6단계 시 사진이 14점이었습니다. 글씨 읽기 엔진이 연필 글씨를 몇 자 잘못 읽거나 순서를 섞으면
+      // 읽힘 40점이 깎이고, 문장 일치 40% 아래라 나머지 60점(띄어쓰기·빠짐없이까지)이 모두 0이 되었습니다.
+      // 이제 칸마다: 본보기 글자로 읽혔으면 1, 다른 글자로 읽혔으면 엔진의 확신도(또렷하게 읽혔는가), 못 읽었으면 0.
+      // 평균이 READ_FULL(85%) 이상이면 읽힘 40점을 다 줍니다. 다르게 읽힌 글자는 아래 피드백에서 말로 알려 줍니다.
+      let legibility;
+      if (perCell) {
+        misread = written.filter((cell) => cell.read && cell.read !== cell.ch);
+        unreadCells = written.filter((cell) => !cell.read);
+        const credits = written.map((cell) => (!cell.read ? 0 : cell.read === cell.ch ? 1 : (cell.readConf ?? 0.6)));
+        legibility = credits.length ? credits.reduce((sum, value) => sum + value, 0) / credits.length : 0;
+        if (written.length) writtenMatch = written.filter((cell) => cell.read === cell.ch).length / written.length;
+      } else {
+        // 위치를 주지 않는 엔진: 읽힌 한글 수 × 평균 확신도와 문장 일치 중 큰 값으로 어림합니다.
+        const readCount = (String(ocrText || '').match(/[가-힣]/g) || []).length;
+        const coverage = written.length ? Math.min(1, readCount / written.length) : 0;
+        legibility = Math.max(writtenMatch, coverage * (Number.isFinite(options.confidence) ? options.confidence : 0.7));
+      }
+      read = WEIGHTS.read * clamp01(legibility / READ_FULL);
+      matchFactor = 1;
+    } else {
+      // (2026-12-14, 2.37) 문장 일치로 점수 묶기(연습지 검사의 따라 쓰기 줄이 씁니다). 일치 90% 이상이면 모양 점수를 다 주고,
+      // 40% 이하면 주지 않으며, 그 사이는 비례해 줄입니다.
+      read = WEIGHTS.read * match;
+      matchFactor = clamp01((writtenMatch - 0.4) / 0.5);
+    }
     const parts = { read, inside: inside * matchFactor, shape: shape * matchFactor, even: even * matchFactor, spacing: spacing * matchFactor };
     const total = Math.round(Object.values(parts).reduce((sum, value) => sum + value, 0));
     // 빈칸이 하나라도 있으면 미완성: 점수는 보여 주되 도전 성공은 아닙니다(예전에는 한 칸 비워도 92점으로 성공).
     const incomplete = missing.length > 0;
+    const offTarget = Boolean(String(ocrText || '').trim()) && writtenMatch < 0.5;
+    const unread = perCell
+      ? [...new Set([...unreadCells, ...misread].map((cell) => cell.ch))]
+      : findUnrecognizedExpectedCharacters(writtenTarget, String(ocrText || '').replace(/\s/g, ''));
     return {
       empty: false,
       total,
-      passed: total >= PASS_SCORE && !incomplete,
+      // (2.42) 점수는 그대로 보여 주되, 쓴 칸의 절반 넘게 다른 글자로 읽히면(다른 문장) 도전 성공 배지는 주지 않습니다.
+      passed: total >= PASS_SCORE && !incomplete && !offTarget,
       incomplete,
+      contentAsFeedback,
+      perCell,
       match,
       matchFactor,
       writtenMatch,
-      offTarget: Boolean(String(ocrText || '').trim()) && writtenMatch < 0.5,
+      misread,
+      unreadCells,
+      allReadRight: perCell ? !misread.length && !unreadCells.length && written.length === hangul.length : cer === 0,
+      offTarget,
       unreadable: !String(ocrText || '').trim(),
       parts,
       cer,
@@ -494,7 +642,7 @@
       extra,
       writtenCer,
       // 빈칸의 글자는 '알아보기 어려운 글자'가 아니라 '비어 있는 칸'으로 알려 줍니다.
-      unread: findUnrecognizedExpectedCharacters(writtenTarget, String(ocrText || '').replace(/\s/g, ''))
+      unread
     };
   }
 
@@ -680,16 +828,20 @@
 
   // 원근 변환으로 칸 둘레를 반듯하게 펴서 6px/mm 이미지로 만듭니다.
   function warpSheet(source, h, rowsCount) {
-    const width = Math.round((SHEET.cols * SHEET.cell + 12) * PX_PER_MM);
-    const height = Math.round((3 + rowsCount * SHEET.rowPitch) * PX_PER_MM);
+    return warpMm(source, h, SCAN_REGION_X0, SCAN_REGION_Y0, SHEET.cols * SHEET.cell + 12, 3 + rowsCount * SHEET.rowPitch, PX_PER_MM);
+  }
+  // 종이의 (x0, y0)mm부터 가로 w·세로 hMm 만큼을 1mm에 scale px로 폅니다.
+  function warpMm(source, h, x0Mm, y0Mm, wMm, hMm, scale) {
+    const width = Math.round(wMm * scale);
+    const height = Math.round(hMm * scale);
     const output = new ImageData(width, height);
     const { data } = source;
     const sourceWidth = source.width;
     const sourceHeight = source.height;
     for (let y = 0; y < height; y += 1) {
-      const mmY = SCAN_REGION_Y0 + (y + 0.5) / PX_PER_MM;
+      const mmY = y0Mm + (y + 0.5) / scale;
       for (let x = 0; x < width; x += 1) {
-        const mmX = SCAN_REGION_X0 + (x + 0.5) / PX_PER_MM;
+        const mmX = x0Mm + (x + 0.5) / scale;
         const [u, v] = project(h, mmX, mmY);
         const offset = (y * width + x) * 4;
         output.data[offset + 3] = 255;
@@ -736,7 +888,8 @@
   }
 
   // 사진 한 장 → 펴진 칸 이미지
-  async function rectifyScan(source, rowsCount) {
+  // 도전지 네 모서리 네모를 찾아, 종이(mm) → 사진(px) 변환 h를 구합니다.
+  async function locateSheet(source) {
     const image = await loadImageElement(source);
     const full = imageToData(image, 2600);
     const small = imageToData(image, 1200);
@@ -749,7 +902,84 @@
     const [ax, ay] = project(h, SHEET.markers.tl[0], SHEET.markers.tl[1]);
     const [bx, by] = project(h, SHEET.markers.tr[0], SHEET.markers.tr[1]);
     const pxPerMm = Math.hypot(bx - ax, by - ay) / (SHEET.markers.tr[0] - SHEET.markers.tl[0]);
-    return { warped: warpSheet(full, h, rowsCount), pxPerMm };
+    return { full, h, pxPerMm };
+  }
+  async function rectifyScan(source, rowsCount) {
+    const located = await locateSheet(source);
+    if (located.error) return located;
+    return { warped: warpSheet(located.full, located.h, rowsCount), pxPerMm: located.pxPerMm };
+  }
+
+  // (2026-12-15, 2.45) 도전지 머리(제목 옆 단계 · 인쇄된 도전 문장)를 읽어 어떤 도전의 종이인지 알아냅니다.
+  // 도전지에는 번호 띠가 없어 예전에는 '지금 고른 도전'으로만 채점했고, 다른 단계를 고른 채 올리면 엉뚱한 칸으로 채점됐습니다.
+  // 머리는 인쇄 글씨라 기기 안 글씨 읽기(PaddleOCR)로도 잘 읽힙니다. 손글씨 칸은 여기서 읽지 않습니다.
+  // 읽힌 글(text) 어딘가에 goal의 앞부분이 얼마나 비슷하게 들어 있는지: 앞 i글자(i ≥ minLength)를 견준 틀린 글자 비율 중 가장 작은 값.
+  // 그림자 진 쪽은 머리 글이 뒤에서 끊겨 읽히므로, 앞부분만 맞아도 알아보게 합니다.
+  function prefixDistance(goal, text, minLength) {
+    let previous = new Array(text.length + 1).fill(0);
+    let best = Infinity;
+    for (let i = 1; i <= goal.length; i += 1) {
+      const current = [i];
+      for (let j = 1; j <= text.length; j += 1) {
+        current[j] = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (goal[i - 1] === text[j - 1] ? 0 : 1));
+      }
+      previous = current;
+      if (i >= minLength) best = Math.min(best, Math.min(...current) / i);
+    }
+    return best;
+  }
+  // 종이 머리를 읽어 { text, printed }를 돌려줍니다. printed는 인쇄된 도전(못 알아보면 null).
+  async function readHeader(located, onProgress = () => {}) {
+    // 그림자에도 읽히게, 채점과 같은 잉크 찾기로 검은 글씨만 남긴 흑백 그림을 읽습니다.
+    const header = warpMm(located.full, located.h, 10, 8, 190, 52, PX_PER_MM);
+    const mask = inkMask(header, true);
+    for (let index = 0; index < mask.length; index += 1) {
+      const value = mask[index] ? 20 : 255;
+      header.data[index * 4] = value;
+      header.data[index * 4 + 1] = value;
+      header.data[index * 4 + 2] = value;
+    }
+    let text = '';
+    try {
+      const ocr = await recognizeImageWithProvider(imageDataToCanvas(header).toDataURL('image/png'), 'paddle', onProgress, { photoCrop: false, removeGuides: false });
+      text = String(ocr?.text || '');
+    } catch (error) {
+      return { text: '', printed: null };
+    }
+    const read = comparisonText(text);
+    if (read.length < 4) return { text, printed: null };
+    const level = Number((text.match(/([1-6])\s*단\s*계/) || [])[1]) || null;
+    const custom = /내\s*문장\s*도전/.test(text);
+    let best = null;
+    [...CHALLENGES, customChallenge()].filter(Boolean).forEach((challenge) => {
+      // 인쇄된 문장은 두 줄까지만 보이므로 앞 40글자로 견줍니다.
+      const goal = comparisonText(targetTextOf(challenge)).slice(0, 40);
+      if (goal.length < 2) return;
+      let cost = prefixDistance(goal, read, Math.min(goal.length, 10));
+      if (level && !challenge.custom && challenge.level === level) cost -= 0.25;
+      if (custom && challenge.custom) cost -= 0.25;
+      // 비슷하면 지금 고른 도전을 앞세웁니다(같은 문장을 내 문장으로도 만든 경우).
+      if (challenge.id === selectedId) cost -= 0.01;
+      if (!best || cost < best.cost) best = { challenge, cost };
+    });
+    return { text, printed: best && best.cost <= 0.35 ? best.challenge : null };
+  }
+  async function challengeFromHeader(located, onProgress) {
+    return (await readHeader(located, onProgress)).printed;
+  }
+  // 쓰기 화면에서 올린 사진이 도전지인지: 네 모서리 네모가 있고, 머리에 '바른 글씨 도전지'나 안내 글·도전 문장이 읽혀야 합니다.
+  // 연습지도 모서리 네모가 있어 네모만으로는 가르지 못합니다(연습지 알아보기가 실패한 사진이 도전 채점으로 가지 않게).
+  // 읽은 결과는 바로 이어지는 gradeScan이 다시 읽지 않게 남겨 둡니다.
+  const HEADER_SIGN = /도\s*전\s*지|도전\s*전에|본\s*보\s*기\s*글\s*자/;
+  let headerCache = null;
+  async function isChallengeSheet(source) {
+    headerCache = null;
+    const located = await locateSheet(source).catch(() => ({ error: true }));
+    if (located.error) return false;
+    const header = await readHeader(located);
+    if (!header.printed && !HEADER_SIGN.test(header.text)) return false;
+    headerCache = { source, located, header };
+    return true;
   }
 
   // ---------- 상태 ----------
@@ -1014,14 +1244,18 @@
       box.append(retry);
       return;
     }
-    const ocrText = String(ocr?.text || '').trim();
+    const rawText = String(ocr?.text || '').trim();
+    // (2026-12-14, 2.42) 읽힌 낱말을 칸마다 나눠 두면, 읽힌 글을 칸 순서대로 다시 이어 붙여 본보기(칸 글자)와 글자끼리 견줍니다.
+    // 엔진이 돌려준 글 순서가 섞여도, 줄이 바뀐 곳(띄어쓰기 칸이 없는 곳)이 있어도 다른 글자만 빨간 펜으로 보입니다.
+    const perCell = readCells(ocr, ocrCanvas);
+    const ocrText = perCell ? readTextOf(analysis.cells) : rawText;
     // 도전지는 되풀이해 쓴 글 전체(칸의 본보기 글자)와 견줍니다(2.40). 한글만 견주므로 줄 끝에서 낱말이 나뉘어도 괜찮습니다.
     const target = mode === '도전지' ? layout.rows.map((row) => row.map((cell) => cell.ch).join('')).join('') : targetTextOf(challenge);
-    const result = scoreChallenge(analysis, ocrText, target);
+    const result = scoreChallenge(analysis, ocrText, target, { contentAsFeedback: true, confidence: ocr?.confidence });
     const resultImage = drawResultImage(baseImage, layout, analysis);
     const thumbnail = await shrinkDataURL(resultImage, 520);
     const { record, firstPass } = saveRecord(challenge, result, mode, thumbnail);
-    renderResult({ challenge, result, ocrText, mode, resultImage, record, firstPass });
+    renderResult({ challenge, result, ocrText, redPenTarget: targetTextOfCells(analysis.cells), mode, resultImage, record, firstPass });
     renderList();
     renderTarget();
     renderBadges();
@@ -1050,14 +1284,14 @@
       window.WorksheetScan.checkPhoto(source, { identified: sheet });
       return;
     }
-    const challenge = currentChallenge();
-    const { rows } = sheetRows(challenge);
     showView('challenge');
     showProgress('도전지를 찾는 중이에요…');
     $('#challengeResult').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     await new Promise((resolve) => setTimeout(resolve, 30)); // 진행 표시를 먼저 그립니다.
-    const rectified = await rectifyScan(source, rows.length);
-    if (rectified.error) {
+    const cached = headerCache && headerCache.source === source ? headerCache : null;
+    headerCache = null;
+    const located = cached ? cached.located : await locateSheet(source);
+    if (located.error) {
       showError('도전지의 네 모서리를 찾지 못했어요.', [
         '종이 전체가 나오게, 네 모서리의 검은 네모가 모두 보이게 찍어 주세요.',
         '그림자나 빛 반사가 없는 밝은 곳에서 찍어 주세요.',
@@ -1065,9 +1299,20 @@
       ]);
       return;
     }
-    if (rectified.pxPerMm < 2.5) showToast('사진이 작아서 채점이 정확하지 않을 수 있어요. 더 가까이 찍어 주세요.');
+    // (2026-12-15, 2.45) 종이 머리에 인쇄된 도전이 지금 고른 도전과 다르면 그 도전으로 바꿔 채점합니다. 머리를 못 읽으면 고른 도전 그대로.
+    showProgress('어떤 도전의 도전지인지 살펴보는 중이에요…');
+    let challenge = currentChallenge();
+    const printed = cached ? cached.header.printed : await challengeFromHeader(located, (message) => showProgress(message));
+    if (printed && printed.id !== challenge.id) {
+      selectChallenge(printed.id);
+      challenge = printed;
+      showToast(`${levelLabel(printed)} 도전지예요. 이 도전으로 채점할게요.`);
+    }
+    const { rows } = sheetRows(challenge);
+    if (located.pxPerMm < 2.5) showToast('사진이 작아서 채점이 정확하지 않을 수 있어요. 더 가까이 찍어 주세요.');
+    const warped = warpSheet(located.full, located.h, rows.length);
     const layout = sheetLayout(rows);
-    await gradeInk({ challenge, layout, imageData: rectified.warped, adaptive: true, mode: '도전지', baseImage: imageDataToCanvas(rectified.warped) });
+    await gradeInk({ challenge, layout, imageData: warped, adaptive: true, mode: '도전지', baseImage: imageDataToCanvas(warped) });
   }
 
   function readFile(file) {
@@ -1158,7 +1403,16 @@
   function feedbackItems(result) {
     const items = [];
     const add = (kind, text) => items.push({ kind, text });
-    if (result.cer === 0) add('good', '모든 글자를 바르게 읽었어요.');
+    if (result.perCell) {
+      // (2026-12-14, 2.42) 내용 차이는 점수 대신 말로: 칸마다 무엇으로 읽혔는지 알려 줍니다.
+      if (result.allReadRight) add('good', '모든 글자를 본보기와 똑같이 읽었어요.');
+      else if (!result.misread.length && !result.unreadCells.length) add('good', '쓴 글자는 모두 본보기와 똑같이 읽었어요.');
+      if (result.misread.length) {
+        const pairs = result.misread.slice(0, 8).map((cell) => `${cell.ch}→${cell.read}`).join(' · ');
+        add('warn', `본보기와 다르게 읽힌 글자 ${result.misread.length}개: ${pairs}${result.misread.length > 8 ? ' …' : ''} — 본보기와 같게 썼는지 살펴봐요. 맞게 썼다면 글씨 읽기 엔진이 잘못 읽었을 수 있어요(읽힘 점수는 내용이 아니라 얼마나 또렷하게 읽혔는지로 매겨요).`);
+      }
+      if (result.unreadCells.length) add('warn', `읽지 못한 글자: ${characterList(result.unreadCells)} — 획을 또렷하게 이어 써 봐요.`);
+    } else if (result.cer === 0) add('good', '모든 글자를 바르게 읽었어요.');
     else if (result.writtenCer === 0) add('good', '쓴 글자는 모두 바르게 읽었어요.');
     else if (result.unread.length) add('warn', `알아보기 어려웠던 글자: ${result.unread.slice(0, 8).join(' · ')} — 획을 또렷하게 이어 써 봐요.`);
     else add('warn', '조금 읽기 어려운 부분이 있어요. 획을 또렷하게 써 봐요.');
@@ -1174,24 +1428,30 @@
     if (result.missing.length) add('warn', `비어 있는 칸: ${characterList(result.missing)} — 본보기 바로 아래 칸에 써요.`);
     if (result.filledSpaces.length) add('warn', '∨ 표시가 있는 칸(띄어 쓰는 곳)에 글씨를 썼어요. 그 칸은 비워 둬요.');
     if (result.extra.length) add('warn', `본보기가 없는 칸에 더 쓴 글자가 ${result.extra.length}칸 있어요. 점수에는 넣지 않았어요. 한 칸씩 밀려 쓰지 않았는지 확인해요.`);
-    if (result.offTarget) items.unshift({ kind: 'warn', text: '읽힌 글이 도전 문장과 많이 달라서 칸·모양 점수를 줄였어요. 본보기 글자 바로 아래 칸에 같은 문장을 써요.' });
+    if (result.offTarget) {
+      items.unshift({ kind: 'warn', text: result.contentAsFeedback
+        ? `읽힌 글이 도전 문장과 많이 달라요(쓴 칸의 ${Math.round(result.writtenMatch * 100)}%만 같게 읽힘). 본보기 글자 바로 아래 칸에 같은 문장을 썼는지 확인해요.`
+        : '읽힌 글이 도전 문장과 많이 달라서 칸·모양 점수를 줄였어요. 본보기 글자 바로 아래 칸에 같은 문장을 써요.' });
+    }
     if (!result.missing.length && !result.filledSpaces.length && !result.extra.length) add('good', '빠진 글자 없이 띄어쓰기를 지켰어요.');
     return items;
   }
 
-  function renderResult({ challenge, result, ocrText, mode, resultImage, record, firstPass }) {
+  function renderResult({ challenge, result, ocrText, redPenTarget, mode, resultImage, record, firstPass }) {
     const box = $('#challengeResult');
     box.classList.remove('hidden');
     box.classList.toggle('passed', result.passed);
     const total = result.total;
     const ring = result.passed ? '#e9962e' : total >= 70 ? '#2f7d5b' : '#c94a44';
     const title = result.passed ? (firstPass ? '도전 성공! 배지를 얻었어요 🏅' : '도전 성공! 🎉')
-      : result.offTarget ? '고른 도전 문장과 달라요'
+      : result.offTarget ? (result.contentAsFeedback ? '도전 문장과 다르게 읽혔어요' : '고른 도전 문장과 달라요')
         : result.unreadable ? '글씨를 읽지 못했어요'
           : result.incomplete && total >= 80 ? '미완성 · 빈칸을 채워요'
             : total >= 80 ? '거의 다 왔어요!' : '다시 도전해 봐요!';
     const sub = result.passed ? `90점을 넘었어요. 최고 점수 ${record.best}점`
-      : result.offTarget ? `본보기와 다른 글을 쓴 것 같아요(쓴 칸의 문장 일치 ${Math.round(result.writtenMatch * 100)}%). 본보기 글자를 보고 같은 문장을 써야 점수를 받아요.`
+      : result.offTarget ? (result.contentAsFeedback
+        ? `쓴 칸의 ${Math.round(result.writtenMatch * 100)}%만 본보기와 같게 읽혔어요. 점수는 글씨가 또렷한지와 칸·모양으로 매겼지만, 도전 성공은 본보기와 같은 문장을 써야 받을 수 있어요.`
+        : `본보기와 다른 글을 쓴 것 같아요(쓴 칸의 문장 일치 ${Math.round(result.writtenMatch * 100)}%). 본보기 글자를 보고 같은 문장을 써야 점수를 받아요.`)
         : result.unreadable ? '또박또박 진하게 쓰면 점수를 받을 수 있어요. 아래 고칠 점을 살펴봐요.'
           : result.incomplete ? `아직 ${result.missing.length}칸이 비었어요 · 미완성이에요. 모든 칸을 채워야 도전 성공을 받을 수 있어요.`
             : `90점까지 ${PASS_SCORE - total}점 남았어요. 아래 고칠 점을 살펴봐요.`;
@@ -1219,16 +1479,16 @@
         ${result.passed && nextChallenge(challenge) ? '<button class="btn soft" type="button" data-challenge-next>다음 단계 도전</button>' : ''}
       </div>
       <details class="score-criteria"><summary>점수는 이렇게 매겨요</summary><ul>
-        <li><b>읽힘 40점</b> — 글씨 읽기 엔진이 도전 문장의 한글을 몇 자나 바르게 읽었는지(틀린 글자 비율).</li>
+        <li><b>읽힘 40점</b> — 글씨 읽기 엔진이 쓴 글자를 얼마나 또렷하게 읽었는지. 본보기 글자로 읽히면 그 칸은 만점, 다른 글자로 읽히면 엔진이 얼마나 확실하게 읽었는지만큼 받아요. 평균 85% 이상이면 40점이에요.</li>
         <li><b>칸 안에 쓰기 20점</b> — 글씨 획이 칸 안에 들어간 비율(97% 이상이면 만점).</li>
         <li><b>크기·가운데 20점</b> — 칸의 절반 이상 크기로, 칸 가운데에 맞춘 글자 수.</li>
         <li><b>고른 크기 10점</b> — 글자 크기가 서로 비슷한 정도.</li>
-        <li><b>띄어쓰기·빠짐없이 10점</b> — 글자 칸은 채우고 ∨ 칸은 비웠는지.</li>
-        <li><b>문장 일치</b> — 칸·모양 점수(60점)는 도전 문장을 바르게 썼을 때만 다 받아요. 읽힌 글이 90% 넘게 같으면 다 받고, 40% 아래면 받지 못해요.</li>
+        <li><b>띄어쓰기·빠짐없이 10점</b> — 글자 칸은 채우고 ∨ 칸은 비웠는지. ∨ 칸과 본보기가 없는 칸은 비워 두는 게 맞아요.</li>
+        <li><b>본보기와 다른 글자</b> — 점수를 깎지 않고, 어느 글자가 무엇으로 읽혔는지 말로 알려 줘요(글씨 읽기 엔진이 잘못 읽을 때도 있어서예요). 다만 쓴 칸의 절반 넘게 다른 글자로 읽히면 다른 문장으로 보고 도전 성공은 주지 않아요.</li>
         <li><b>빈칸</b> — 한 칸이라도 비면 ‘미완성’이라 90점을 넘어도 도전 성공이 아니에요. 본보기 없는 칸에 더 쓴 글자는 점수에 넣지 않아요.</li>
       </ul><p>연습을 돕는 참고 점수예요. 공식 평가 점수가 아니고, 사진 상태나 글씨 읽기 엔진에 따라 몇 점씩 달라질 수 있어요.</p></details>`;
     const readBox = box.querySelector('[data-redpen]');
-    if (ocrText) showRedPen(ocrText, targetTextOf(challenge), readBox, box.querySelector('[data-redpen-note]'));
+    if (ocrText) showRedPen(ocrText, redPenTarget || targetTextOf(challenge), readBox, box.querySelector('[data-redpen-note]'));
     else readBox.textContent = '글씨를 읽지 못했어요.';
     box.querySelector('[data-challenge-again]').addEventListener('click', () => {
       if (mode === '화면') {
@@ -1605,9 +1865,10 @@
 
   // 시험·점검용(브라우저 콘솔에서 호출)
   window.ChallengeEngine = {
-    SHEET, PX_PER_MM, CHALLENGES, WEIGHTS, LIMITS, MIN_INK, PASS_SCORE, wrapRows, sheetRows, sheetLayout, boardLayout, inkMask, analyzeCells, buildOcrCanvas, scoreChallenge, detectMarkers, chooseOrientation, rectifyScan, buildSheetHTML, gradeScan: (source) => runGrade(() => gradeScan(source)), paintBoard, board, openBoard,
+    SHEET, PX_PER_MM, CHALLENGES, WEIGHTS, LIMITS, MIN_INK, PASS_SCORE, wrapRows, sheetRows, sheetLayout, boardLayout, inkMask, analyzeCells, buildOcrCanvas, scoreChallenge, detectMarkers, chooseOrientation, rectifyScan, challengeFromHeader,
+    isChallengeSheet, buildSheetHTML, gradeScan: (source) => runGrade(() => gradeScan(source)), paintBoard, board, openBoard,
     // 연습지 사진 검사(worksheet-scan.js)가 같은 사진 처리 도구를 씁니다.
-    tools: { solveHomography, project, imageToData, loadImageElement, grayAndChroma, imageDataToCanvas, readFile, feedbackItems, cellType }
+    tools: { solveHomography, project, imageToData, loadImageElement, grayAndChroma, imageDataToCanvas, readFile, feedbackItems, cellType, readCells, readTextOf, targetTextOfCells }
   };
 
   if (customText) $('#challengeCustomText').value = customText.replace(/\n/g, ' ');

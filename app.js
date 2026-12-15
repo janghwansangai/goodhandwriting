@@ -377,6 +377,8 @@ document.querySelector('#removePhoto').addEventListener('click', removeUploadedI
 // 원본 사진과 OCR에 실제로 들어가는 보정본(자르기·칸선 지우기·대비)을 번갈아 보여줍니다.
 const enhancedToggle = document.querySelector('#toggleEnhancedPreview');
 function resetEnhancedPreview() {
+  enhancedToggle.hidden = false;
+  photoPreview.classList.remove('tablet-preview');
   enhancedToggle.setAttribute('aria-pressed', 'false');
   enhancedToggle.textContent = '보정본 보기';
   enhancedToggle.disabled = false;
@@ -724,7 +726,8 @@ function writingScore(match, read) {
 
 // (2026-12-14, 2.39) 같은 문장을 여러 번 이어 쓴 글: 한 번씩 나눠 견주고(연습지 검사와 같은 방법) 가장 잘 맞는 번을 문장 일치로 씁니다.
 // 연습지 머리말(‘연습할 내용: …’)까지 읽힌 사진은 인쇄된 문장이 한 번으로 셈해지므로 쓰지 않습니다.
-const WORKSHEET_HEADER_PATTERN = /연습할\s*내용|칸\s*[×x]?\s*\d+\s*줄|바른\s*글씨\s*공책|따라\s*쓰기\s*연습지|나만의\s*글씨\s*연습지/;
+const CHALLENGE_HEADER_PATTERN = /바른\s*글씨\s*도전지|도전\s*전에\s*먼저|본보기\s*글자\s*바로/;
+const WORKSHEET_HEADER_PATTERN = /연습할\s*내용|칸\s*[×x]?\s*\d+\s*줄|바른\s*글씨\s*공책|따라\s*쓰기\s*연습지|나만의\s*글씨\s*연습지|바른\s*글씨\s*도전지|도전\s*전에\s*먼저|본보기\s*글자\s*바로/;
 function repeatedMatch(target, recognized) {
   const goal = [...comparisonText(target)];
   const read = [...comparisonText(recognized)];
@@ -888,7 +891,9 @@ function setResult(data) {
   document.querySelector('#shapeFeedback').textContent = '읽힘과 모양은 달라요. ‘칸 연습’에서 글자 크기·가운데 맞춤·크기 고르기를 살펴볼 수 있어요.';
   // 표시가 없는 예전 연습지 사진: 인쇄된 머리말까지 읽혀 문장 일치가 낮게 나오므로 이유와 방법을 알려 줍니다(2.37).
   // (2026-12-14, 2.39) 칸을 찾으면 이 길로 오지 않으므로, 여기 왔다면 사진에서 칸 선을 찾지 못한 것입니다.
-  if (WORKSHEET_HEADER_PATTERN.test(String(data.text || ''))) {
+  if (CHALLENGE_HEADER_PATTERN.test(String(data.text || ''))) {
+    document.querySelector('#shapeFeedback').textContent = '바른 글씨 도전지의 인쇄된 제목·안내·본보기 문장까지 함께 읽혀서 문장 일치가 낮게 나왔어요. 사진에서 네 모서리의 검은 네모를 모두 찾지 못해 도전 채점으로 보내지 못했어요. 네모 네 개가 모두 보이게 다시 찍거나, 도전 화면의 ‘스캔 올리기’로 올려 주세요.';
+  } else if (WORKSHEET_HEADER_PATTERN.test(String(data.text || ''))) {
     document.querySelector('#shapeFeedback').textContent = '인쇄한 연습지의 제목·안내 글까지 함께 읽혀서 문장 일치가 낮게 나왔어요. 사진에서 칸 선을 찾지 못해 칸마다 검사하지 못했어요. 종이 전체가 나오게, 칸 선이 또렷하게 보이도록 밝은 곳에서 다시 찍어 보세요. 새로 인쇄한 연습지(네 모서리에 검은 네모)는 더 정확하게 찾아요.';
   }
   document.querySelector('#recognizedEditor').value = text;
@@ -1073,6 +1078,10 @@ async function recognizeImageWithProvider(image, provider = document.querySelect
 }
 
 async function runAnalysis(image = getCanvasImage()) {
+  // (2026-12-15, 2.46) 칸 연습 그림을 보여 주는 중이면, 가려진 판을 몰래 검사하지 않고 칸 연습에서 다시 검사하라고 알려 줍니다.
+  if (!uploadedImage && photoPreview.classList.contains('tablet-preview') && !photoPreview.classList.contains('hidden')) {
+    return showToast('칸 연습 결과를 보여 주고 있어요. 다시 검사하려면 ‘칸 연습’을 열어 ‘지금 검사’를 눌러요. 판에 쓰려면 × 를 눌러요.');
+  }
   if (!image) return showToast('먼저 글씨를 쓰거나 사진을 올려주세요.');
   // (2026-12-14, 2.37) 네 모서리 네모와 번호 띠가 있는 연습지 사진이면 칸마다 살피는 '연습지 검사'로 보냅니다.
   // 사진 전체를 한꺼번에 읽으면 인쇄된 제목·안내 글까지 읽혀 문장 일치가 0%가 되었습니다.
@@ -1080,6 +1089,13 @@ async function runAnalysis(image = getCanvasImage()) {
   // 사진 전체를 한 문장과 견주면 여러 번 이어 쓴 글이 모두 '다른 글자'가 되어 문장 일치가 0%였습니다.
   if (image === uploadedImage && window.WorksheetScan) {
     const sheet = await WorksheetScan.identify(image).catch(() => null);
+    // (2026-12-15, 2.45) 바른 글씨 도전지(네 모서리 검은 네모 8mm)는 도전 채점으로 보냅니다. 어떤 도전인지는 종이 머리를 읽어 정합니다.
+    // 쓰기 화면에서 그대로 읽으면 인쇄된 제목·안내·본보기 문장까지 읽히고, 쓰기 화면의 문장과 견주어 문장 일치가 0%였습니다.
+    if (!sheet && window.ChallengeEngine && await ChallengeEngine.isChallengeSheet(image)) {
+      showToast('바른 글씨 도전지 사진이에요. 도전 채점에서 칸마다 살펴볼게요.');
+      ChallengeEngine.gradeScan(image);
+      return;
+    }
     const grid = sheet ? null : await WorksheetScan.findGrid(image);
     if (sheet || grid) {
       showToast(sheet ? '또박또박 연습지 사진이에요. 연습지 검사에서 칸마다 살펴볼게요.' : '칸 공책 사진이에요. 연습지 검사에서 칸마다, 한 번씩 따로 살펴볼게요.');
@@ -1837,6 +1853,20 @@ function showTabletResultInCoach(record, ocrResult) {
     : '사각 칸 안에 쓴 글자가 없어 모양을 살펴보지 못했어요.';
   document.querySelector('.api-status').innerHTML = '<span></span> 태블릿 연습 결과';
   askAiImage = record.writingImage || '';
+  // (2026-12-15, 2.46) 결과와 짝이 맞게, 칸 연습 창을 닫으면 쓰기 화면 왼쪽에 검사한 칸 연습 쪽을 보여 줍니다.
+  // 예전에는 앞서 올린 스캔 사진이 그대로 남아, 결과는 칸 연습인데 그림은 다른 사진이었습니다.
+  const scale = Math.min(1, 1400 / Math.max(1, tabletLayout?.width || 1));
+  pendingTabletPreview = tabletPracticeImageDataURL(scale, 'image/jpeg', 0.86) || record.writingImage || null;
+}
+let pendingTabletPreview = null;
+// 칸 연습 그림은 '검사하기'로 다시 읽을 사진이 아니므로 uploadedImage에는 넣지 않습니다(보정본 단추도 숨김).
+function showTabletPreview(image) {
+  uploadedImage = null;
+  resetEnhancedPreview();
+  uploadedPhoto.src = image;
+  enhancedToggle.hidden = true;
+  photoPreview.classList.add('tablet-preview');
+  photoPreview.classList.remove('hidden');
 }
 
 // 결과 화면으로 갈 때는 쓰던 칸 연습을 그대로 남겨 두고, 다시 '칸 연습'을 누르면 이어서 씁니다.
@@ -1891,6 +1921,10 @@ function openTabletPractice() {
 document.querySelector('#tabletPracticeOpen').addEventListener('click', openTabletPractice);
 document.querySelector('#tabletPracticeClose').addEventListener('click', () => tabletDialog.close());
 tabletDialog.addEventListener('close', () => {
+  if (pendingTabletPreview) {
+    showTabletPreview(pendingTabletPreview);
+    pendingTabletPreview = null;
+  }
   tabletResizeObserver?.disconnect();
   clearTimeout(tabletAutoInspectTimer);
   tabletInk.reset();

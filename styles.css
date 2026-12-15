@@ -147,7 +147,8 @@ canvas { -webkit-user-select: none; user-select: none; -webkit-touch-callout: no
 .practice-guide-overlay span { color: rgb(47 125 91 / 16%); font-size: min(70%, 46dvh); font-size: clamp(160px, 34dvh, 380px); font-weight: 500; line-height: 1; }
 .practice-guide-overlay small { color: var(--faint); font-size: 13.5px; }
 .photo-preview { position: absolute; inset: 0; z-index: 4; display: grid; place-items: center; background: #f3f4ef; }
-.photo-preview img { max-width: 100%; max-height: 100%; object-fit: contain; }
+/* (2026-12-15, 2.46) 칸 높이가 정해지지 않은 grid 안에서는 max-height:100%가 먹지 않아 세로로 긴 사진·칸 연습 그림의 아래가 잘렸습니다. 상자를 꽉 채우고 contain으로 맞춥니다. */
+.photo-preview img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .remove-photo { position: absolute; top: 10px; right: 10px; width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgb(31 42 36 / 75%); color: #fff; font-size: 26px; line-height: 1; }
 .enhanced-preview-toggle { position: absolute; left: 10px; bottom: 10px; min-height: 40px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: 999px; background: rgb(255 255 255 / 95%); color: var(--brand-strong); font-size: 14px; font-weight: 700; }
 .enhanced-preview-toggle[aria-pressed="true"] { background: var(--brand); border-color: var(--brand); color: #fff; }
