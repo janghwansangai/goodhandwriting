@@ -116,7 +116,6 @@ select { appearance: none; padding-right: 36px; background: var(--surface) url("
 /* ---------- 쓰기 화면 ---------- */
 .write-layout { display: grid; gap: 18px; }
 .write-main { display: grid; gap: 14px; min-width: 0; }
-.write-side { display: grid; gap: 14px; align-content: start; min-width: 0; }
 .prompt-card { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 16px 18px; border-radius: var(--radius); background: var(--brand-soft); }
 .prompt-text { flex: 1 1 auto; min-width: 0; }
 #practicePrompt { margin-top: 2px; font-size: clamp(21px, 3.2vw, 28px); font-weight: 700; letter-spacing: 0.04em; word-break: keep-all; overflow-wrap: anywhere; }
@@ -390,11 +389,9 @@ dialog::backdrop { background: rgb(20 28 23 / 45%); }
 /* ---------- 화면 크기별 배치 ---------- */
 /* 태블릿 가로·PC: 두 칸 배치 */
 @media (min-width: 1024px) {
-  .write-layout { grid-template-columns: minmax(0, 1.45fr) minmax(340px, 1fr); align-items: start; }
-  .write-side { position: sticky; top: calc(var(--header-h) + 16px); }
+  .write-layout { max-width: 1120px; margin: 0 auto; }
   .canvas-wrap { height: clamp(320px, calc(100dvh - 330px), 620px); }
   .challenge-layout { grid-template-columns: minmax(300px, .9fr) minmax(0, 1.4fr); align-items: start; }
-  .challenge-result { grid-column: 1 / -1; }
   .worksheet-layout { grid-template-columns: minmax(320px, .8fr) minmax(0, 1.2fr); align-items: start; }
   .worksheet-controls { position: sticky; top: calc(var(--header-h) + 16px); }
 }
@@ -404,8 +401,9 @@ dialog::backdrop { background: rgb(20 28 23 / 45%); }
 /* 작은 태블릿·휴대폰: 메뉴를 아래 탭 막대로 */
 @media (max-width: 899px) {
   :root { --tabbar-h: 66px; --header-h: 58px; }
-  .app-header { padding: 0 14px; }
-  .main-nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; height: calc(var(--tabbar-h) + var(--safe-bottom)); margin: 0; padding: 4px 6px var(--safe-bottom); background: rgb(255 255 255 / 96%); border-top: 1px solid var(--line); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+  /* (2026-12-15) 머리띠의 흐림 효과(backdrop-filter)가 있으면 그 안의 아래 탭 막대(position: fixed)가 화면 아래가 아니라 머리띠에 붙어 위로 올라갔습니다. 휴대폰에서는 끕니다. */
+  .app-header { padding: 0 14px; background: rgb(246 247 242 / 97%); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .main-nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; display: grid; grid-template-columns: repeat(5, 1fr); gap: 0; height: calc(var(--tabbar-h) + var(--safe-bottom)); margin: 0; padding: 4px 6px var(--safe-bottom); background: rgb(255 255 255 / 96%); border-top: 1px solid var(--line); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
   .nav-item { flex-direction: column; justify-content: center; gap: 2px; min-height: 0; padding: 0; border-radius: 14px; font-size: 12.5px; }
   .nav-item svg { width: 24px; height: 24px; }
   .nav-item[aria-current="page"] { background: transparent; }
@@ -715,3 +713,68 @@ html:has(dialog[open]) { overflow: hidden; overscroll-behavior: none; }
 .worksheet-pick h2 { margin: 0; }
 .worksheet-pick textarea { width: 100%; }
 .worksheet-check-result .result-images img { max-height: 520px; }
+
+/* ---------- (2026-12-15, 2.49) 결과 화면: 쓰기·칸 연습·도전·연습지 검사의 결과를 한곳에서 ---------- */
+.nav-item { position: relative; }
+.nav-dot { position: absolute; top: 9px; right: 9px; width: 9px; height: 9px; border: 2px solid var(--bg); border-radius: 50%; background: #e9962e; }
+.nav-dot[hidden] { display: none; }
+
+/* 쓰기 화면: 결과 칸을 빼고 쓰는 판을 넓게. 아래에 검사 순서와 도전 안내 */
+.write-extras { display: grid; gap: 12px; }
+.how-steps-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 0; }
+.how-steps-row li { padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); font-size: 14px; line-height: 1.35; }
+.how-steps-row b { width: 26px; height: 26px; font-size: 13.5px; }
+@media (min-width: 900px) {
+  .write-extras { grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; }
+  .write-extras .challenge-teaser { min-width: 280px; }
+}
+@media (max-width: 599px) {
+  .how-steps-row { grid-template-columns: 1fr; gap: 6px; }
+  .how-steps-row li { padding: 8px 12px; }
+}
+
+/* 결과 화면 */
+.result-view-head .eyebrow { margin-bottom: 2px; }
+.result-view-head .view-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.result-view-head .btn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.result-none { display: grid; justify-items: center; gap: 10px; max-width: 620px; margin: 24px auto; padding: 40px 24px; text-align: center; }
+.result-none h2 { font-size: 21px; }
+.result-none p { color: var(--muted); }
+.result-none .button-row { justify-content: center; margin-top: 6px; }
+.result-none-icon { display: grid; place-items: center; width: 64px; height: 64px; border-radius: 20px; background: var(--brand-soft); color: var(--brand-strong); }
+.result-none-icon svg { width: 34px; height: 34px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.result-layout { display: grid; gap: 18px; align-items: start; }
+.result-layout[hidden], .result-none[hidden], .result-panel[hidden], .result-figure[hidden] { display: none; }
+.result-figure { display: grid; gap: 10px; margin: 0; padding: 14px; }
+.result-figure-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px; font-size: 15.5px; }
+.result-figure-frame { display: grid; place-items: center; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-sm); background: #fffefa; }
+.result-figure-frame img { display: block; width: 100%; max-height: min(70dvh, 760px); object-fit: contain; }
+.result-figure-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.result-figure-legend:empty { display: none; }
+/* 옮겨 온 결과 칸: 작은 채점 그림은 왼쪽 큰 그림으로 옮겼으므로 숨기고, 결과 칸 안의 첫 안내·제목은 뺍니다 */
+.result-panels .result-images { display: none; }
+.result-panels #resultEmpty, .result-panels .card-title-sm { display: none; }
+.result-panels .card-topline { justify-content: flex-end; margin-bottom: 8px; }
+.result-panels .worksheet-check-result { margin-top: 0; padding-top: 20px; border-top: 1px solid var(--line); }
+.result-loading { display: flex; align-items: center; gap: 14px; min-height: 72px; font-weight: 700; }
+@media (min-width: 1024px) {
+  .result-layout { grid-template-columns: minmax(0, 1fr) minmax(380px, 1.05fr); }
+  .result-figure { position: sticky; top: calc(var(--header-h) + 16px); }
+}
+@media (max-width: 1023px) {
+  .result-figure-frame img { max-height: 46dvh; }
+}
+
+/* 기록 화면: 검사 기록 목록 */
+.check-history { margin-bottom: 18px; }
+.check-history .block-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.check-history h2 { font-size: 19px; }
+.check-history-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; max-height: 520px; overflow: auto; }
+.check-history-list li { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); }
+.check-history-list li.check-history-empty { display: block; text-align: center; }
+.check-history-thumb { display: grid; place-items: center; width: 64px; height: 48px; overflow: hidden; border-radius: 8px; background: #fffefa; border: 1px solid var(--line); }
+.check-history-thumb img { width: 100%; height: 100%; object-fit: cover; border: 0; margin: 0; }
+.check-history-body { display: grid; gap: 2px; min-width: 0; }
+.check-history-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+.check-history-text { overflow: hidden; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.check-history-score { color: var(--brand-strong); font-size: 17px; white-space: nowrap; }

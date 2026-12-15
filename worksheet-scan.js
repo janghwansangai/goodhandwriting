@@ -1106,7 +1106,15 @@
       </ul><p>연습을 돕는 참고 점수예요. 사진 상태나 글씨 읽기 엔진에 따라 몇 점씩 달라질 수 있어요.</p></details>`;
     box.querySelector('[data-worksheet-repick]')?.addEventListener('click', () => renderPicker(values, '다른 글로 다시 검사할게요. 연습한 글을 골라 주세요.'));
     if (pxPerMm < 2.5) showToast('사진이 작아서 검사가 정확하지 않을 수 있어요. 더 가까이 찍어 주세요.');
-    box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    // (2026-12-15, 2.50) 기록 화면의 '검사 기록'에 남깁니다(예전에는 연습지 검사 결과가 어디에도 남지 않았음).
+    window.recordCheck?.({
+      mode: '연습지 검사',
+      text: units.map((unit) => unit.text).filter(Boolean).join(' / ') || content?.text || '',
+      score: units.length ? best : null,
+      detail: `${kindLabel} · ${title}`,
+      target: report.mode === 'free' ? '' : content?.text || '',
+      image
+    });
   }
   function sheetLabel(values) {
     if (values.unmarked) return `표시 없는 칸 종이 · ${values.cols}칸 × ${values.rows}줄 (칸은 사진에서 찾았어요)`;
@@ -1139,7 +1147,6 @@
       if (select.value === 'custom' && !text) return showToast('연습한 글을 써 주세요.');
       run(() => grade(state.located, { known: true, text, chosen: true }));
     });
-    box.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
   function showProgress(message) {
     const box = $('#worksheetCheckResult');
@@ -1150,7 +1157,6 @@
     const box = $('#worksheetCheckResult');
     box.classList.remove('hidden');
     box.innerHTML = `<div class="worksheet-pick"><h2 id="worksheetCheckResultTitle">${escapeHTML(message)}</h2>${tips.length ? `<ul class="feedback-list">${tips.map((tip) => `<li class="warn">${escapeHTML(tip)}</li>`).join('')}</ul>` : ''}</div>`;
-    box.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   // ---------- 8. 검사 흐름 ----------
@@ -1200,11 +1206,11 @@
     }
   }
   // identified: 이미 찾은 연습지(번호 띠 또는 칸). target: 쓰기 화면에서 넘어왔을 때 그 화면의 따라 쓸 문장(표시 없는 종이의 연습할 글로 씁니다).
-  function checkPhoto(source, { identified = null, target = '' } = {}) {
-    if (typeof showView === 'function') showView('worksheet');
+  // from: 어느 화면에서 왔는지('worksheet' | 'write' | 'challenge'). (2026-12-15, 2.49) 결과는 '결과' 화면에서 봅니다.
+  function checkPhoto(source, { identified = null, target = '', from = 'worksheet' } = {}) {
+    window.showResult?.('worksheet', { from, image: source, label: '연습지 검사', figureTitle: '올린 사진' });
     return run(async () => {
       showProgress('연습지를 찾는 중이에요…');
-      $('#worksheetCheckResult').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       await new Promise((resolve) => setTimeout(resolve, 30));
       const located = identified || await locate(source) || await findGrid(source).catch(() => null);
       if (!located) {

@@ -1275,18 +1275,18 @@
   }
 
   // ---------- 도전지 스캔·사진 채점 ----------
-  async function gradeScan(source) {
+  // from: 어느 화면에서 왔는지('challenge' | 'write'). 결과 화면의 '다시 하기' 단추가 그 화면으로 돌아갑니다.
+  async function gradeScan(source, { from = 'challenge' } = {}) {
     // (2026-12-14, 2.37) 연습지(번호 띠가 있는 사각 칸·따라 쓰기)를 도전 쪽에 올리면 연습지 검사로 보냅니다.
     const sheet = window.WorksheetScan ? await window.WorksheetScan.identify(source).catch(() => null) : null;
     if (sheet) {
-      $('#challengeResult').classList.add('hidden');
       showToast('도전지가 아니라 또박또박 연습지예요. 연습지 검사에서 칸마다 살펴볼게요.');
-      window.WorksheetScan.checkPhoto(source, { identified: sheet });
+      window.WorksheetScan.checkPhoto(source, { identified: sheet, from });
       return;
     }
-    showView('challenge');
+    // (2026-12-15, 2.49) 결과는 '결과' 화면에서 봅니다.
+    window.showResult?.('challenge', { from, image: source, label: '바른 글씨 도전 · 도전지', figureTitle: '올린 도전지' });
     showProgress('도전지를 찾는 중이에요…');
-    $('#challengeResult').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     await new Promise((resolve) => setTimeout(resolve, 30)); // 진행 표시를 먼저 그립니다.
     const cached = headerCache && headerCache.source === source ? headerCache : null;
     headerCache = null;
@@ -1495,6 +1495,7 @@
         board.strokes = [];
         openBoard();
       } else {
+        showView('challenge');
         $('.challenge-do').scrollIntoView({ behavior: 'smooth', block: 'start' });
         showToast('도전지에 다시 쓰고 올려 주세요.');
       }
@@ -1506,9 +1507,11 @@
     });
     box.querySelector('[data-challenge-next]')?.addEventListener('click', () => {
       selectChallenge(nextChallenge(challenge).id);
+      showView('challenge');
       $('.challenge-do').scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
-    box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    // (2026-12-15, 2.50) 기록 화면의 '검사 기록'에도 남깁니다(도전 기록·배지는 원래대로 따로 있음).
+    window.recordCheck?.({ mode: '바른 글씨 도전', text: ocrText || '', score: total, detail: `${levelLabel(challenge)} · ${mode === '화면' ? '화면에 쓰기' : '도전지'} · ${result.passed ? '도전 성공' : result.incomplete ? '미완성' : '도전 중'}`, target: targetTextOf(challenge), image: resultImage, weakCharacters: weak });
   }
   function nextChallenge(challenge) {
     if (challenge.custom) return null;
@@ -1809,7 +1812,7 @@
     baseContext.setTransform(PX_PER_MM, 0, 0, PX_PER_MM, 0, 0);
     paintBoard(baseContext, layout, board.strokes);
     board.dialog.close();
-    showView('challenge');
+    window.showResult?.('challenge', { from: 'challenge', image: base.toDataURL('image/png'), label: '바른 글씨 도전 · 화면에 쓰기', figureTitle: '쓴 칸' });
     showProgress('채점하는 중이에요…');
     runGrade(() => gradeInk({ challenge, layout, imageData, adaptive: false, mode: '화면', baseImage: base }));
   });
@@ -1866,7 +1869,7 @@
   // 시험·점검용(브라우저 콘솔에서 호출)
   window.ChallengeEngine = {
     SHEET, PX_PER_MM, CHALLENGES, WEIGHTS, LIMITS, MIN_INK, PASS_SCORE, wrapRows, sheetRows, sheetLayout, boardLayout, inkMask, analyzeCells, buildOcrCanvas, scoreChallenge, detectMarkers, chooseOrientation, rectifyScan, challengeFromHeader,
-    isChallengeSheet, buildSheetHTML, gradeScan: (source) => runGrade(() => gradeScan(source)), paintBoard, board, openBoard,
+    isChallengeSheet, buildSheetHTML, gradeScan: (source, options) => runGrade(() => gradeScan(source, options)), paintBoard, board, openBoard,
     // 연습지 사진 검사(worksheet-scan.js)가 같은 사진 처리 도구를 씁니다.
     tools: { solveHomography, project, imageToData, loadImageElement, grayAndChroma, imageDataToCanvas, readFile, feedbackItems, cellType, readCells, readTextOf, targetTextOfCells }
   };
