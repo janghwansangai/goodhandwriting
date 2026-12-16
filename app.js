@@ -19,6 +19,10 @@ let hasInk = false;
 let strokes = [];
 let redoStack = [];
 let uploadedImage = null;
+// (2026-12-16, 2.54) 칸 연습에서 고르거나 써 본 글. 있으면 쓰기에서 올린 사진을 이 글과 견주고, 없으면 사진은 글씨만 봅니다.
+// 칸 연습을 열어 글을 바꾸거나 판에 써 본 뒤 닫을 때 정합니다. 쓰기 화면의 ‘비교 안 하기’로 뺄 수 있고, 새로 고침하면 사라집니다.
+let tabletChosenText = '';
+let tabletTextTouched = false;
 let cameraStream = null;
 let currentRequestImage = null;
 let toastTimer;
@@ -167,7 +171,42 @@ function updatePlaceholder() {
   placeholder.classList.toggle('is-hidden', hasInk || Boolean(uploadedImage));
   document.querySelector('#undoButton').disabled = strokes.length === 0 || Boolean(uploadedImage);
   document.querySelector('#saveCanvasImage').disabled = !hasInk || Boolean(uploadedImage);
+  refreshUploadCompare();
 }
+
+// (2026-12-16, 2.54) 사진을 올려 두면 판 아래에 ‘무엇과 견주는지’를 알려 줍니다.
+function refreshUploadCompare() {
+  const box = document.querySelector('#uploadCompare');
+  if (!box) return;
+  box.classList.toggle('hidden', !uploadedImage);
+  const clear = document.querySelector('#uploadCompareClear');
+  clear.hidden = !tabletChosenText;
+  const short = tabletChosenText.replace(/\s+/g, ' ');
+  document.querySelector('#uploadCompareText').textContent = tabletChosenText
+    ? `칸 연습에서 고른 글 ${withJosa(`‘${short.length > 24 ? `${short.slice(0, 24)}…` : short}’`, '과/와')} 견줘요.`
+    : '올린 사진은 무엇을 썼든 글씨가 또렷하게 읽히는지만 살펴봐요. 인쇄한 연습지·도전지는 종이에 있는 글과 견줘요.';
+}
+
+// 검사할 때 견줄 글. 판에 쓴 글씨는 화면의 따라 쓸 문장(한 글자 연습이면 그 글자)과, 올린 사진은 칸 연습 글이 있을 때만 그 글과 견줍니다.
+function writeTargetFor(fromBoard) {
+  if (fromBoard) {
+    const text = document.querySelector('#practicePrompt').textContent.trim();
+    return { text, source: practicingCharacter ? 'character' : 'prompt' };
+  }
+  return tabletChosenText ? { text: tabletChosenText, source: 'tablet' } : { text: '', source: 'none' };
+}
+
+// 빨간 펜·맞춤법 점검에 넘길 글(한 글자 연습은 문장 비교를 하지 않습니다).
+function redPenTargetFor(analysis) {
+  if (!analysis) return '';
+  if (analysis.mode === '태블릿 연습') return analysis.targetText || '';
+  return analysis.practiceCharacter ? '' : analysis.target || '';
+}
+document.querySelector('#uploadCompareClear').addEventListener('click', () => {
+  tabletChosenText = '';
+  refreshUploadCompare();
+  showToast('올린 사진은 이제 글씨만 살펴봐요.');
+});
 
 async function downloadDataURL(dataURL, filename) {
   const blob = await (await fetch(dataURL)).blob();
@@ -867,7 +906,11 @@ function matchForAnalysis(analysis) {
     return candidates.length ? Math.max(...candidates) : null;
   }
   if (analysis.practiceCharacter) return practiceMatchPercent(analysis.practiceCharacter, analysis.text);
-  const single = targetMatchPercent(analysis.target, analysis.text);
+  // (2026-12-16, 2.54) 칸 연습 글은 여러 줄일 수 있어, 칸 연습 검사처럼 글 전체와 줄마다 견주어 가장 잘 맞는 값을 씁니다.
+  const lines = analysis.targetSource === 'tablet' ? String(analysis.target || '').split(/\n+/).filter((line) => line.trim()) : [];
+  const single = [analysis.target, ...(lines.length > 1 ? lines : [])]
+    .map((line) => targetMatchPercent(line, analysis.text)).filter(Number.isFinite)
+    .reduce((best, value) => (best === null || value > best ? value : best), null);
   const repeated = repeatedMatch(analysis.target, analysis.text);
   analysis.repeatCount = repeated && repeated.best > (single ?? 0) ? repeated.count : 0;
   return analysis.repeatCount ? repeated.best : single;
@@ -921,9 +964,12 @@ function showScore(analysis, detail = null) {
   document.querySelector('#matchMeter').classList.toggle('hidden', !hasTarget);
   setMeter('#matchBar', '#matchValue', match);
   setMeter('#confidenceBar', '#readValue', read);
-  const what = analysis?.practiceCharacter ? `‘${analysis.practiceCharacter}’ 글자` : analysis?.mode === '태블릿 연습' ? '연습할 글' : '따라 쓸 문장';
+  const what = analysis?.practiceCharacter ? `‘${analysis.practiceCharacter}’ 글자` : analysis?.mode === '태블릿 연습' ? '연습할 글' : analysis?.targetSource === 'tablet' ? '칸 연습 글' : '따라 쓸 문장';
   document.querySelector('#confidenceCopy').textContent = scoreMessage(match, read, what);
-  const note = hasTarget ? `${analysis?.repeatCount ? `같은 문장을 ${analysis.repeatCount}번 이어 썼어요. 한 번씩 나눠 견주고 가장 잘 맞는 번으로 문장 일치를 쟀어요. ` : ''}점수는 문장 일치를 중심으로 읽힘을 더한 참고값이에요.` : '';
+  // (2026-12-16, 2.54) 쓰기에서 올린 사진은 무엇을 썼는지 견주지 않으므로 그렇다고 알려 줍니다.
+  const note = hasTarget
+    ? `${analysis?.targetSource === 'tablet' ? '칸 연습에서 고른 글과 견줬어요. ' : ''}${analysis?.repeatCount ? `같은 문장을 ${analysis.repeatCount}번 이어 썼어요. 한 번씩 나눠 견주고 가장 잘 맞는 번으로 문장 일치를 쟀어요. ` : ''}점수는 문장 일치를 중심으로 읽힘을 더한 참고값이에요.`
+    : analysis?.targetSource === 'none' ? '올린 사진은 무엇을 썼는지 견주지 않고, 글씨가 얼마나 또렷하게 읽히는지만 봤어요. 점수는 참고값이에요.' : '';
   const scoreDetail = document.querySelector('#scoreDetail');
   scoreDetail.textContent = [detail, note].filter(Boolean).join(' ');
   scoreDetail.classList.toggle('hidden', !scoreDetail.textContent);
@@ -998,7 +1044,8 @@ function setProofreadButton() {
   button.textContent = 'AI 교정 더 받기';
 }
 
-function setResult(data) {
+// target: writeTargetFor()가 정한 견줄 글 { text, source: 'prompt' | 'character' | 'tablet' | 'none' }.
+function setResult(data, targetInfo = writeTargetFor(true)) {
   resultEmpty.classList.add('hidden');
   resultError.classList.add('hidden');
   resultContent.classList.remove('hidden');
@@ -1016,8 +1063,9 @@ function setResult(data) {
   document.querySelector('#recognizedEditor').value = text;
   renderWordChips(data.words);
 
-  const target = document.querySelector('#practicePrompt').textContent.trim();
-  showRedPen(data.text?.trim() ? text : '', practicingCharacter ? '' : target);
+  const target = targetInfo.text;
+  const isCharacter = targetInfo.source === 'character';
+  showRedPen(data.text?.trim() ? text : '', isCharacter ? '' : target);
   if (!data.text?.trim()) document.querySelector('#recognizedText').textContent = text;
   const recognized = text.replace(/\s/g, '');
   const expected = target.replace(/\s/g, '');
@@ -1028,7 +1076,7 @@ function setResult(data) {
   document.querySelector('#practiceButton').dataset.character = candidate;
   document.querySelector('#proofreadComparison').classList.add('hidden');
   setProofreadButton();
-  const spellingText = data.text?.trim() ? renderRuleCheck(text, practicingCharacter ? '' : target) : '';
+  const spellingText = data.text?.trim() ? renderRuleCheck(text, isCharacter ? '' : target) : '';
   const weakList = weakCharactersFor(text, data.words, target);
   showWeakCharacters(weakList);
   lastAnalysis = {
@@ -1040,7 +1088,8 @@ function setResult(data) {
     correctedText: '',
     provider: data.source || 'local-browser-ocr',
     target,
-    practiceCharacter: practicingCharacter ? target : '',
+    targetSource: targetInfo.source,
+    practiceCharacter: isCharacter ? target : '',
     weakCharacters: weakList,
     source: currentRequestImage && currentRequestImage === lastBoardImage ? 'board' : 'photo',
     createdAt: new Date().toISOString()
@@ -1213,13 +1262,16 @@ async function runAnalysis(image = getCanvasImage()) {
     const grid = sheet ? null : await WorksheetScan.findGrid(image);
     if (sheet || grid) {
       showToast(sheet ? '또박또박 연습지 사진이에요. 연습지 검사에서 칸마다 살펴볼게요.' : '칸 공책 사진이에요. 연습지 검사에서 칸마다, 한 번씩 따로 살펴볼게요.');
-      WorksheetScan.checkPhoto(image, { identified: sheet || grid, target: document.querySelector('#practicePrompt').textContent.trim(), from: 'write' });
+      // (2026-12-16, 2.54) 표시 없는 칸 공책은 칸 연습 글이 있으면 그 글과, 없으면 글 없이 칸마다 모양만 봅니다(쓰기 화면의 문장과 견주지 않음).
+      WorksheetScan.checkPhoto(image, { identified: sheet || grid, target: tabletChosenText, free: true, from: 'write' });
       return;
     }
   }
   analysisRunId += 1;
   currentRequestImage = image;
   const fromBoardImage = image === lastBoardImage;
+  // (2026-12-16, 2.54) 판 글씨는 따라 쓸 문장과, 올린 사진은 칸 연습 글이 있을 때만 그 글과 견줍니다. 다시 시도해도 같은 글과 견주도록 여기서 정해 둡니다.
+  const targetInfo = writeTargetFor(fromBoardImage);
   showResult('write', { from: 'write', image, label: fromBoardImage ? '쓰기 · 판에 쓴 글씨' : '쓰기 · 사진', figureTitle: fromBoardImage ? '판에 쓴 글씨' : '올린 사진' });
   setLoading(true);
   resultEmpty.classList.add('hidden');
@@ -1235,7 +1287,7 @@ async function runAnalysis(image = getCanvasImage()) {
     const data = fromBoardImage
       ? await readBoardWriting(image, provider, onProgress)
       : await recognizeImageWithProvider(image, provider, onProgress);
-    setResult(data);
+    setResult(data, targetInfo);
     askAiImage = image;
     // 분석한 손글씨(필기 또는 사진)를 작게 저장해 보고서에서 다시 볼 수 있게 합니다.
     const analysis = lastAnalysis;
@@ -1339,7 +1391,7 @@ document.querySelector('#proofreadButton').addEventListener('click', () => runPr
 document.querySelector('#applyCorrection').addEventListener('click', () => {
   const corrected = document.querySelector('#proofreadCorrected').textContent.trim();
   if (!corrected) return;
-  showRedPen(corrected, practicingCharacter ? '' : document.querySelector('#practicePrompt').textContent.trim());
+  showRedPen(corrected, redPenTargetFor(lastAnalysis));
   document.querySelector('#recognizedEditor').value = corrected;
   if (lastAnalysis) {
     lastAnalysis.text = corrected;
@@ -1358,7 +1410,7 @@ document.querySelector('#editTextButton').addEventListener('click', (event) => {
   event.currentTarget.textContent = editing ? '저장' : '직접 수정';
   if (!editing) {
     const edited = editor.value.trim();
-    if (edited) showRedPen(edited, lastAnalysis?.mode === '태블릿 연습' ? lastAnalysis.targetText : (practicingCharacter ? '' : document.querySelector('#practicePrompt').textContent.trim()));
+    if (edited) showRedPen(edited, redPenTargetFor(lastAnalysis));
     else text.textContent = '읽힌 글씨가 없어요.';
     // 직접 고친 문장이 보고서·기록에도 반영되도록 마지막 분석 결과를 갱신합니다.
     if (lastAnalysis && edited) {
@@ -2015,6 +2067,7 @@ function openTabletPractice() {
     return;
   }
   tabletResumeSession = null;
+  tabletTextTouched = false;
   const initialText = document.querySelector('#practicePrompt').textContent.trim();
   tabletTextInput.value = initialText;
   const matchingContent = Object.entries(tabletPracticeContents).find(([, item]) => item.text === initialText);
@@ -2039,8 +2092,12 @@ tabletDialog.addEventListener('close', () => {
   tabletResizeObserver?.disconnect();
   clearTimeout(tabletAutoInspectTimer);
   tabletInk.reset();
+  // (2026-12-16, 2.54) 글을 고르거나 바꾸거나 판에 써 봤으면, 쓰기에서 올린 사진을 이 글과 견줍니다.
+  if (tabletTextTouched && tabletTextInput.value.trim()) tabletChosenText = tabletTextInput.value.trim();
+  refreshUploadCompare();
 });
 tabletTextInput.addEventListener('input', () => {
+  tabletTextTouched = true;
   if (tabletContentSelect.value !== 'custom' && tabletTextInput.value !== tabletPracticeContents[tabletContentSelect.value]?.text) tabletContentSelect.value = 'custom';
   tabletPageIndex = 0;
   tabletStrokesByPage = [];
@@ -2075,6 +2132,7 @@ tabletInk = InkGuard.attach(tabletInkCanvas, {
   },
   redraw: redrawTabletInk,
   commit(points) {
+    tabletTextTouched = true;
     if (!tabletStrokesByPage[tabletPageIndex]) tabletStrokesByPage[tabletPageIndex] = [];
     tabletStrokesByPage[tabletPageIndex].push(points);
     updateTabletBoundaryFeedback();
@@ -2419,6 +2477,7 @@ function setTabletContent(value) {
 }
 
 tabletContentSelect.addEventListener('change', () => {
+  tabletTextTouched = true;
   if (tabletContentSelect.value === 'custom') {
     tabletTextInput.value = '';
     tabletPageIndex = 0;

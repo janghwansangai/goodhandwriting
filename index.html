@@ -73,6 +73,8 @@
                   <div class="practice-guide-overlay hidden" id="practiceGuideOverlay" aria-hidden="true"><span id="practiceGuideCharacter">봄</span><small>옅은 글씨를 따라 써보세요</small></div>
                   <div class="photo-preview hidden" id="photoPreview"><img id="uploadedPhoto" alt="검사할 손글씨 사진" /><button id="removePhoto" class="remove-photo" type="button" aria-label="사진 빼기">×</button><button id="toggleEnhancedPreview" class="enhanced-preview-toggle" type="button" aria-pressed="false">보정본 보기</button></div>
                 </div>
+                <!-- (2026-12-16, 2.54) 올린 사진은 내용과 견주지 않고 글씨만 봅니다. 칸 연습에서 고른 글이 있으면 그 글과 견줍니다. -->
+                <p class="upload-compare hidden" id="uploadCompare" role="status"><span id="uploadCompareText"></span><button class="link-button" id="uploadCompareClear" type="button" hidden>비교 안 하기</button></p>
                 <button id="analyzeButton" class="btn primary block analyze-button" type="button"><span class="analyze-text">검사하기</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
               </section>
               <!-- (2026-12-15, 2.49) 결과는 ‘결과’ 화면에서 봅니다. 쓰기 화면에는 쓰는 판과 순서 안내만 둡니다. -->

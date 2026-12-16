@@ -778,3 +778,8 @@ html:has(dialog[open]) { overflow: hidden; overscroll-behavior: none; }
 .check-history-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
 .check-history-text { overflow: hidden; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .check-history-score { color: var(--brand-strong); font-size: 17px; white-space: nowrap; }
+
+/* (2026-12-16, 2.54) 쓰기: 올린 사진을 무엇과 견주는지 알려 주는 줄. 전체 화면에서는 판을 넓게 쓰도록 숨깁니다. */
+.upload-compare { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin: 0; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--line); color: var(--muted); font-size: 14px; line-height: 1.5; }
+.upload-compare .link-button { min-height: 28px; padding: 0 2px; font-size: 14px; }
+.write-card:fullscreen .upload-compare, .write-card.focus-mode .upload-compare { display: none; }

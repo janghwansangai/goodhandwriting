@@ -1088,7 +1088,7 @@
     const junk = report.junkRuns.length
       ? `<div class="worksheet-offtarget"><b>연습할 내용과 다른 글</b><p>${report.junkRuns.map((run) => escapeHTML(run.label ? `${run.label}: ${run.text}` : run.text)).join(' · ')}</p><small class="muted">빨간 점선 칸이에요. 점수에 넣지 않았어요. 연습할 글을 보고 같은 글을 써 봐요.</small></div>`
       : '';
-    const contentLine = report.mode === 'free' ? '' : `<p class="muted small">연습할 글: ${escapeHTML(content.text.replace(/\s+/g, ' ').slice(0, 120))}${content.chosen ? ' (고른 글)' : content.fromWrite ? ' (쓰기 화면의 따라 쓸 문장)' : ''} <button class="link-button" type="button" data-worksheet-repick>다른 글로 다시 검사</button></p>`;
+    const contentLine = report.mode === 'free' ? '' : `<p class="muted small">연습할 글: ${escapeHTML(content.text.replace(/\s+/g, ' ').slice(0, 120))}${content.chosen ? ' (고른 글)' : content.fromWrite ? ' (칸 연습에서 고른 글)' : ''} <button class="link-button" type="button" data-worksheet-repick>다른 글로 다시 검사</button></p>`;
     box.innerHTML = `
       <div class="result-hero">
         <div class="score-ring" style="--value:${average};--ring:${ring}"><b>${units.length ? best : '–'}</b><small>${report.mode === 'free' ? '모양 최고' : '가장 잘 쓴 것'}</small></div>
@@ -1207,7 +1207,8 @@
   }
   // identified: 이미 찾은 연습지(번호 띠 또는 칸). target: 쓰기 화면에서 넘어왔을 때 그 화면의 따라 쓸 문장(표시 없는 종이의 연습할 글로 씁니다).
   // from: 어느 화면에서 왔는지('worksheet' | 'write' | 'challenge'). (2026-12-15, 2.49) 결과는 '결과' 화면에서 봅니다.
-  function checkPhoto(source, { identified = null, target = '', from = 'worksheet' } = {}) {
+  // free: (2026-12-16, 2.54) 표시 없는 칸 종이에 target이 없으면 무엇을 연습했는지 묻지 않고 글 없이 칸마다 모양만 봅니다(쓰기에서 올린 사진).
+  function checkPhoto(source, { identified = null, target = '', free = false, from = 'worksheet' } = {}) {
     window.showResult?.('worksheet', { from, image: source, label: '연습지 검사', figureTitle: '올린 사진' });
     return run(async () => {
       showProgress('연습지를 찾는 중이에요…');
@@ -1224,7 +1225,7 @@
       }
       state = { located };
       const content = located.values.unmarked
-        ? (target.trim() ? { known: true, text: target.trim(), fromWrite: true } : { known: false })
+        ? (target.trim() ? { known: true, text: target.trim(), fromWrite: true } : free ? { known: true, text: '', fromWrite: true } : { known: false })
         : Spec.contentText(located.values);
       await grade(located, content);
     });
