@@ -71,7 +71,7 @@
                     <small>펜 · 손가락 · 마우스</small>
                   </div>
                   <div class="practice-guide-overlay hidden" id="practiceGuideOverlay" aria-hidden="true"><span id="practiceGuideCharacter">봄</span><small>옅은 글씨를 따라 써보세요</small></div>
-                  <div class="photo-preview hidden" id="photoPreview"><img id="uploadedPhoto" alt="검사할 손글씨 사진" /><button id="removePhoto" class="remove-photo" type="button" aria-label="사진 빼기">×</button><button id="toggleEnhancedPreview" class="enhanced-preview-toggle" type="button" aria-pressed="false">보정본 보기</button></div>
+                  <div class="photo-preview hidden" id="photoPreview"><img id="uploadedPhoto" alt="검사할 손글씨 사진" /><button id="removePhoto" class="remove-photo" type="button" aria-label="사진 빼기">×</button><div class="rotate-photo" role="group" aria-label="사진 방향 돌리기"><button id="rotatePhotoLeft" type="button" aria-label="왼쪽으로 90도 돌리기" title="왼쪽으로 돌리기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v6h6"/><path d="M4.6 10A8 8 0 1 1 6 16.5"/></svg></button><button id="rotatePhotoRight" type="button" aria-label="오른쪽으로 90도 돌리기" title="오른쪽으로 돌리기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4v6h-6"/><path d="M19.4 10A8 8 0 1 0 18 16.5"/></svg></button><span id="orientationStatus" class="orientation-status" role="status" hidden></span></div><button id="toggleEnhancedPreview" class="enhanced-preview-toggle" type="button" aria-pressed="false">보정본 보기</button><label class="contrast-control" id="contrastControl" hidden><span>대비</span><input id="contrastRange" type="range" min="0" max="100" step="10" value="100" aria-label="보정본 흑백 대비 세기" /><output id="contrastValue" for="contrastRange">100%</output></label></div>
                 </div>
                 <!-- (2026-12-16, 2.54) 올린 사진은 내용과 견주지 않고 글씨만 봅니다. 칸 연습에서 고른 글이 있으면 그 글과 견줍니다. -->
                 <p class="upload-compare hidden" id="uploadCompare" role="status"><span id="uploadCompareText"></span><button class="link-button" id="uploadCompareClear" type="button" hidden>비교 안 하기</button></p>
@@ -301,7 +301,8 @@
         </section>
         <section class="setting-group">
           <h3>사진</h3>
-          <label class="switch-row"><input id="autoCropToggle" type="checkbox" checked /><span class="switch" aria-hidden="true"></span><span><b>사진 자동 보정</b><small>손글씨 부분만 자르고, 연습지 칸선을 지우고, 대비를 높여요. 원본은 그대로예요.</small></span></label>
+          <label class="switch-row"><input id="autoOrientToggle" type="checkbox" checked /><span class="switch" aria-hidden="true"></span><span><b>사진 방향 자동 맞추기</b><small>사진을 올리거나 찍으면 네 방향으로 읽어 보고 글씨가 바로 서도록 돌려요. 틀리면 사진 위 ↺ ↻ 단추로 고칠 수 있어요.</small></span></label>
+          <label class="switch-row"><input id="autoCropToggle" type="checkbox" checked /><span class="switch" aria-hidden="true"></span><span><b>사진 자동 보정</b><small>손글씨 부분만 자르고, 연습지 칸선을 지우고, 대비를 높여요. 원본은 그대로예요. 흑백이 너무 진하면 사진 위 ‘보정본 보기’에서 대비 세기를 줄일 수 있어요.</small></span></label>
         </section>
         <details class="setting-group test-tools">
           <summary>시험용 도구 (선생님·개발용)</summary>

@@ -1070,6 +1070,8 @@
     const scored = units.length ? units : [];
     const best = scored.length ? Math.max(...scored.map((unit) => unit.total)) : 0;
     const average = scored.length ? Math.round(scored.reduce((sum, unit) => sum + unit.total, 0) / scored.length) : 0;
+    // (2026-12-17, 2.57) 가장 잘 쓴 점수 아래에 평균·최저도 보여 줍니다.
+    const lowest = scored.length ? Math.min(...scored.map((unit) => unit.total)) : 0;
     const correct = units.filter((unit) => unit.correct).length;
     let title;
     let sub;
@@ -1081,7 +1083,7 @@
       sub = `연습할 글: ${content.text.replace(/\s+/g, ' ').slice(0, 60)} — 이 글을 칸에 한 글자씩 써 보세요.`;
     } else {
       title = `${units.length}${unitWord} 중 ${correct}${unitWord} 바르게 썼어요`;
-      sub = `가장 잘 쓴 것 ${best}점 · 평균 ${average}점${report.junkRuns.length ? ' · 연습할 내용과 다른 글은 점수에 넣지 않았어요' : ''}`;
+      sub = `${unitWord}마다 점수를 매겼어요.${report.junkRuns.length ? ' 연습할 내용과 다른 글은 점수에 넣지 않았어요.' : ''}`;
     }
     const ring = best >= 90 ? '#e9962e' : best >= 70 ? '#2f7d5b' : '#c94a44';
     const list = units.map((unit) => `<li class="${unit.correct === false ? 'warn' : 'good'}"><b>${escapeHTML(unit.label)}</b> <strong>${unit.total}점</strong><br /><small>읽힌 글: ${escapeHTML(unit.text || '(읽지 못함)')}</small>${unitNotes(unit, report.mode) ? `<br /><small>${escapeHTML(unitNotes(unit, report.mode))}</small>` : ''}</li>`).join('');
@@ -1091,7 +1093,7 @@
     const contentLine = report.mode === 'free' ? '' : `<p class="muted small">연습할 글: ${escapeHTML(content.text.replace(/\s+/g, ' ').slice(0, 120))}${content.chosen ? ' (고른 글)' : content.fromWrite ? ' (칸 연습에서 고른 글)' : ''} <button class="link-button" type="button" data-worksheet-repick>다른 글로 다시 검사</button></p>`;
     box.innerHTML = `
       <div class="result-hero">
-        <div class="score-ring" style="--value:${average};--ring:${ring}"><b>${units.length ? best : '–'}</b><small>${report.mode === 'free' ? '모양 최고' : '가장 잘 쓴 것'}</small></div>
+        <div class="score-ring-wrap"><div class="score-ring" style="--value:${average};--ring:${ring}"><b>${units.length ? best : '–'}</b><small>${report.mode === 'free' ? '모양 최고' : '가장 잘 쓴 것'}</small></div>${units.length ? `<dl class="score-stats"><div><dt>평균</dt><dd>${average}점</dd></div><div><dt>최저</dt><dd>${lowest}점</dd></div></dl>` : ''}</div>
         <div><span class="eyebrow">${escapeHTML(kindLabel)}</span><h2 id="worksheetCheckResultTitle">${escapeHTML(title)}</h2><p>${escapeHTML(sub)}</p></div>
       </div>
       ${contentLine}
@@ -1111,7 +1113,7 @@
       mode: '연습지 검사',
       text: units.map((unit) => unit.text).filter(Boolean).join(' / ') || content?.text || '',
       score: units.length ? best : null,
-      detail: `${kindLabel} · ${title}`,
+      detail: `${kindLabel} · ${title}${units.length ? ` · 평균 ${average}점 · 최저 ${lowest}점` : ''}`,
       target: report.mode === 'free' ? '' : content?.text || '',
       image
     });
@@ -1213,7 +1215,19 @@
     return run(async () => {
       showProgress('연습지를 찾는 중이에요…');
       await new Promise((resolve) => setTimeout(resolve, 30));
-      const located = identified || await locate(source) || await findGrid(source).catch(() => null);
+      let located = identified || await locate(source) || await findGrid(source).catch(() => null);
+      // (2026-12-17, 2.58) 표시 없는 칸 종이는 네 모서리 표시가 없어 방향을 모릅니다. 옆으로 누우면 세로줄을 가로줄로 읽어
+      // 점수가 엉뚱해져서, 쓰기 화면처럼 네 방향으로 읽어 보고 바로 세운 뒤 칸을 다시 찾습니다. 쓰기 화면에서 온 사진(identified)은 이미 세웠습니다.
+      if (!identified && located?.values?.unmarked && window.turnPhotoUpright) {
+        showProgress('사진 방향을 살피는 중이에요…');
+        const upright = await window.turnPhotoUpright(source).catch(() => null);
+        if (upright) {
+          source = upright;
+          window.prepareResult?.('worksheet', { from, image: source, label: '연습지 검사', figureTitle: '올린 사진' });
+          showProgress('연습지를 찾는 중이에요…');
+          located = await findGrid(source).catch(() => null);
+        }
+      }
       if (!located) {
         showError('연습지의 칸을 찾지 못했어요.', [
           '종이 전체가 나오게, 칸 선이 또렷하게 보이게 찍어 주세요.',

@@ -331,8 +331,10 @@ dialog::backdrop { background: rgb(20 28 23 / 45%); }
 .benchmark-error { color: var(--danger); }
 .benchmark-progress-track { height: 8px; margin-top: 8px; overflow: hidden; border-radius: 999px; background: var(--line); }
 .benchmark-progress-track span { display: block; width: 0; height: 100%; background: var(--brand); transition: width .3s; }
-.camera-view { position: relative; overflow: hidden; margin: 10px 0 12px; border-radius: 16px; background: #111; aspect-ratio: 4 / 3; }
-.camera-view video { width: 100%; height: 100%; object-fit: cover; }
+/* (2026-12-17, 2.57) 실제로 찍히는 비율(--camera-ratio = 영상 가로÷세로, app.js가 정함)로 보여 줍니다. 예전 4:3 상자 + cover는 영상 일부를 잘라 보였습니다.
+   세로로 긴 영상(휴대폰)은 화면 높이의 58%를 넘지 않게 폭을 줄입니다. contain이라 비율이 잠깐 어긋나도 잘리지 않습니다. */
+.camera-view { position: relative; overflow: hidden; width: min(100%, calc(58vh * var(--camera-ratio, 1.3333))); width: min(100%, calc(58dvh * var(--camera-ratio, 1.3333))); margin: 10px auto 12px; border-radius: 16px; background: #111; aspect-ratio: var(--camera-ratio, 4 / 3); }
+.camera-view video { display: block; width: 100%; height: 100%; object-fit: contain; }
 .camera-frame { position: absolute; inset: 7%; border: 2px dashed rgb(255 255 255 / 75%); border-radius: 10px; pointer-events: none; }
 .camera-message { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; color: #fff; font-size: 15px; text-align: center; background: rgb(0 0 0 / 60%); }
 
@@ -783,3 +785,23 @@ html:has(dialog[open]) { overflow: hidden; overscroll-behavior: none; }
 .upload-compare { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin: 0; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--line); color: var(--muted); font-size: 14px; line-height: 1.5; }
 .upload-compare .link-button { min-height: 28px; padding: 0 2px; font-size: 14px; }
 .write-card:fullscreen .upload-compare, .write-card.focus-mode .upload-compare { display: none; }
+
+/* (2026-12-17, 2.57) 결과: 가장 잘 쓴 점수 아래 평균·최저 */
+.score-ring-wrap { display: grid; justify-items: center; gap: 8px; flex: none; }
+.score-stats { display: flex; gap: 6px; margin: 0; }
+.score-stats div { display: grid; justify-items: center; min-width: 58px; padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); }
+.score-stats dt { color: var(--muted); font-size: 12px; }
+.score-stats dd { margin: 0; font-size: 15px; font-weight: 800; }
+
+/* (2026-12-17, 2.57) 보정본 흑백 대비 세기 막대(보정본을 볼 때만) */
+.contrast-control { position: absolute; right: 10px; bottom: 10px; z-index: 1; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 999px; background: rgb(255 255 255 / 95%); color: var(--ink); font-size: 14px; font-weight: 700; }
+.contrast-control[hidden] { display: none; }
+.contrast-control input { width: clamp(90px, 22vw, 160px); accent-color: var(--brand); }
+.contrast-control output { min-width: 3.2em; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* (2026-12-17, 2.58) 사진 방향 돌리기 단추(왼쪽 위)와 '방향 확인 중…' 표시 */
+.rotate-photo { position: absolute; top: 10px; left: 10px; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.rotate-photo button { display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgb(31 42 36 / 75%); color: #fff; }
+.rotate-photo svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.orientation-status { padding: 6px 12px; border-radius: 999px; background: rgb(255 255 255 / 95%); border: 1px solid var(--line-strong); color: var(--ink); font-size: 13px; font-weight: 700; }
+.orientation-status[hidden] { display: none; }

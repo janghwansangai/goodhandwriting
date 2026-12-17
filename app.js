@@ -23,6 +23,17 @@ let uploadedImage = null;
 // 칸 연습을 열어 글을 바꾸거나 판에 써 본 뒤 닫을 때 정합니다. 쓰기 화면의 ‘비교 안 하기’로 뺄 수 있고, 새로 고침하면 사라집니다.
 let tabletChosenText = '';
 let tabletTextTouched = false;
+// (2026-12-17, 2.57) 사진 보정의 흑백 대비 세기(0~100%). 100%가 예전 보정(2026-12-13 실측에서 PaddleOCR에 가장 좋았던 값)이고,
+// 낮출수록 원래 회색에 가깝게 둡니다. 보정이 너무 진해 획이 뭉개지는 사진을 위해 사진 위 ‘보정본 보기’에서 조절합니다.
+let photoContrast = (() => {
+  try {
+    const saved = localStorage.getItem('ttoBakContrast');
+    const value = Number(saved);
+    return saved !== null && Number.isFinite(value) ? Math.max(0, Math.min(100, Math.round(value))) : 100;
+  } catch {
+    return 100;
+  }
+})();
 let cameraStream = null;
 let currentRequestImage = null;
 let toastTimer;
@@ -49,6 +60,10 @@ let tabletInk = null;
 let penSeenAt = 0;
 let analysisRunId = 0;
 
+// (2026-12-17, 2.57) 검사 기록은 최근 100회까지 남깁니다(예전 30회라 오래된 검사가 보고서에서 빠졌음).
+// 저장 공간을 아끼려고 작은 그림은 최근 40회에만 남깁니다.
+const HISTORY_LIMIT = 100;
+const HISTORY_IMAGE_LIMIT = 40;
 function loadHistory() {
   try {
     const parsed = JSON.parse(localStorage.getItem('ttoBakReports') || '[]');
@@ -60,6 +75,7 @@ function loadHistory() {
 }
 
 function persistHistory() {
+  analysisHistory.forEach((item, index) => { if (index >= HISTORY_IMAGE_LIMIT && item.writingImage) item.writingImage = ''; });
   try {
     localStorage.setItem('ttoBakReports', JSON.stringify(analysisHistory));
     return true;
@@ -306,7 +322,7 @@ function redrawStrokes() {
 document.querySelector('#clearButton').addEventListener('click', () => {
   strokes = [];
   redoStack = [];
-  uploadedImage = null;
+  clearPhotoState();
   photoPreview.classList.add('hidden');
   context.clearRect(0, 0, canvas.width, canvas.height);
   hasInk = false;
@@ -386,10 +402,7 @@ function loadImage(file) {
       output.width = Math.round(image.width * scale);
       output.height = Math.round(image.height * scale);
       output.getContext('2d').drawImage(image, 0, 0, output.width, output.height);
-      uploadedImage = output.toDataURL('image/jpeg', 0.88);
-      uploadedPhoto.src = uploadedImage;
-      resetEnhancedPreview();
-      photoPreview.classList.remove('hidden');
+      setUploadedPhoto(output.toDataURL('image/jpeg', 0.88));
       context.clearRect(0, 0, canvas.width, canvas.height);
       strokes = [];
       redoStack = [];
@@ -406,23 +419,197 @@ photoInput.addEventListener('change', (event) => {
   event.target.value = '';
 });
 function removeUploadedImage() {
-  uploadedImage = null;
+  clearPhotoState();
   photoPreview.classList.add('hidden');
   resetEnhancedPreview();
   updatePlaceholder();
 }
 document.querySelector('#removePhoto').addEventListener('click', removeUploadedImage);
 
+// ---------- 사진 방향 (2026-12-17, 2.58) ----------
+// 옆으로 눕거나 거꾸로 찍힌 사진은 글씨를 잘못 읽어 점수가 달라졌습니다. 그래서
+// ① 사진 위 ↺ ↻ 단추로 90°씩 돌리고(수동), ② 사진을 올리거나 찍으면 0·180·90·270° 네 방향으로 읽어 보고
+// 한글을 가장 많이·자신 있게 읽은 방향으로 돌립니다(자동, 설정에서 끌 수 있음).
+// 돌릴 때마다 처음 사진(uploadedOriginal)에서 다시 돌려 그림 질이 떨어지지 않게 하고, 검사·기록·보고서는 돌린 사진을 씁니다.
+// 인쇄한 도전지·연습지는 네 모서리 표시로 방향을 스스로 찾으므로 돌리지 않아도 됩니다.
+let uploadedOriginal = null;
+let photoRotation = 0;
+let orientationToken = 0;
+let orientationJob = null;
+const autoOrientToggle = document.querySelector('#autoOrientToggle');
+try { autoOrientToggle.checked = localStorage.getItem('ttoBakAutoOrient') !== '0'; } catch { /* 기본은 켬 */ }
+autoOrientToggle.addEventListener('change', () => {
+  try { localStorage.setItem('ttoBakAutoOrient', autoOrientToggle.checked ? '1' : '0'); } catch { /* 저장하지 못해도 이번에는 씁니다. */ }
+});
+
+function rotatedCanvas(image, degrees, maxSide = Infinity) {
+  const width0 = image.naturalWidth || image.width;
+  const height0 = image.naturalHeight || image.height;
+  const scale = Math.min(1, maxSide / Math.max(width0, height0));
+  const width = Math.max(1, Math.round(width0 * scale));
+  const height = Math.max(1, Math.round(height0 * scale));
+  const quarter = degrees % 180 !== 0;
+  const output = document.createElement('canvas');
+  output.width = quarter ? height : width;
+  output.height = quarter ? width : height;
+  const ctx = output.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, output.width, output.height);
+  ctx.translate(output.width / 2, output.height / 2);
+  ctx.rotate((degrees * Math.PI) / 180);
+  ctx.drawImage(image, -width / 2, -height / 2, width, height);
+  return output;
+}
+
+function showOrientationStatus(text) {
+  const status = document.querySelector('#orientationStatus');
+  status.textContent = text;
+  status.hidden = !text;
+}
+
+function clearPhotoState() {
+  uploadedImage = null;
+  uploadedOriginal = null;
+  photoRotation = 0;
+  orientationToken += 1;
+  orientationJob = null;
+  showOrientationStatus('');
+}
+
+// 새 사진(올리기·카메라)을 받습니다. 자동 방향 맞추기가 켜져 있으면 뒤에서 방향을 살핍니다.
+function setUploadedPhoto(dataURL) {
+  clearPhotoState();
+  uploadedOriginal = dataURL;
+  uploadedImage = dataURL;
+  uploadedPhoto.src = dataURL;
+  resetEnhancedPreview();
+  photoPreview.classList.remove('hidden');
+  if (autoOrientToggle.checked) startAutoOrientation();
+}
+
+// 처음 사진에서 degrees(시계 방향)만큼 돌린 사진을 검사할 사진으로 씁니다.
+async function applyPhotoRotation(degrees) {
+  const original = uploadedOriginal;
+  if (!original) return;
+  photoRotation = ((degrees % 360) + 360) % 360;
+  const rotated = photoRotation
+    ? rotatedCanvas(await imageFromDataURL(original), photoRotation).toDataURL('image/jpeg', 0.9)
+    : original;
+  if (original !== uploadedOriginal) return;
+  uploadedImage = rotated;
+  uploadedPhoto.src = rotated;
+  resetEnhancedPreview();
+  updatePlaceholder();
+}
+
+function rotatePhotoBy(step) {
+  if (!uploadedOriginal) return;
+  // 손으로 돌리면 자동 확인은 멈춥니다(사용자가 고른 방향이 먼저).
+  orientationToken += 1;
+  orientationJob = null;
+  showOrientationStatus('');
+  applyPhotoRotation(photoRotation + step).catch(() => showToast('사진을 돌리지 못했어요.'));
+}
+document.querySelector('#rotatePhotoLeft').addEventListener('click', () => rotatePhotoBy(-90));
+document.querySelector('#rotatePhotoRight').addEventListener('click', () => rotatePhotoBy(90));
+
+// 읽은 글의 한글 수 × 자신감을 더한 값. 바르게 선 글씨일수록 크게 나옵니다.
+// 주의(2.58 시험): PaddleOCR은 세로로 긴 글줄을 스스로 돌려 읽어서, 옆으로 누운 사진도 잘 읽습니다(90° 사진 0°에서 86.8점 > 바른 사진 80.2점).
+// 그래서 가로로 누운 글줄(폭 ≥ 높이 × 0.8)에서 읽은 글자만 셉니다. 줄 순서·칸 검사는 글줄이 가로여야 맞습니다.
+function boxIsLevel(item) {
+  const points = Array.isArray(item.poly) ? item.poly : [];
+  if (!points.length) return true;
+  const xs = points.map((point) => point[0]);
+  const ys = points.map((point) => point[1]);
+  return Math.max(...xs) - Math.min(...xs) >= (Math.max(...ys) - Math.min(...ys)) * 0.8;
+}
+function hangulReadScore(items) {
+  let score = 0;
+  let characters = 0;
+  items.filter(boxIsLevel).forEach((item) => {
+    const count = (String(item.text || '').match(/[가-힣]/g) || []).length;
+    const confidence = Number.isFinite(item.score) ? item.score : 0;
+    score += count * confidence;
+    characters += count;
+  });
+  return { score: Math.round(score * 10) / 10, characters, confidence: characters ? Math.round((score / characters) * 100) / 100 : 0 };
+}
+
+// 네 방향으로 읽어 보고 돌릴 각도를 고릅니다. 바른 방향(0°)이 충분히 잘 읽히면 나머지는 읽지 않습니다.
+// 다른 방향이 0°보다 30% 넘게, 3점 넘게 좋을 때만 돌립니다(애매하면 그대로 둠).
+async function detectPhotoOrientation(source, isCurrent = () => true) {
+  const ocr = await getPaddleOcr();
+  const prepared = await prepareOcrImage(source, { contrast: 1 });
+  const results = [];
+  for (const degrees of [0, 180, 90, 270]) {
+    if (!isCurrent()) return null;
+    const [result] = await ocr.predict(rotatedCanvas(prepared, degrees, 960));
+    results.push({ degrees, ...hangulReadScore(result?.items || []) });
+    if (degrees === 0 && results[0].characters >= 8 && results[0].confidence >= 0.85) break;
+  }
+  const base = results[0];
+  const best = results.reduce((top, item) => (item.score > top.score ? item : top), base);
+  const turn = best.degrees !== 0 && best.score >= base.score * 1.3 && best.score - base.score >= 3 ? best.degrees : 0;
+  return { turn, results };
+}
+
+// (2.58) 연습지 화면에서 올린 표시 없는 칸 종이(미리 보기 없이 바로 검사)도 같은 방법으로 세웁니다.
+// 돌려야 하면 돌린 사진(dataURL)을, 아니면 null을 돌려줍니다. 설정에서 자동 맞추기를 끄면 늘 null.
+window.turnPhotoUpright = async (source) => {
+  if (!autoOrientToggle.checked) return null;
+  const found = await detectPhotoOrientation(source);
+  window.lastOrientationCheck = found; // 시험·점검용
+  if (!found?.turn) return null;
+  const turned = rotatedCanvas(await imageFromDataURL(source), found.turn).toDataURL('image/jpeg', 0.9);
+  showToast(`사진이 ${found.turn === 180 ? '거꾸로' : '옆으로'} 있어서 바르게 돌려 검사했어요.`);
+  return turned;
+};
+
+function startAutoOrientation() {
+  const token = ++orientationToken;
+  const original = uploadedOriginal;
+  const isCurrent = () => token === orientationToken && original === uploadedOriginal;
+  showOrientationStatus('방향 확인 중…');
+  orientationJob = detectPhotoOrientation(original, isCurrent).then(async (found) => {
+    if (!found || !isCurrent()) return;
+    window.lastOrientationCheck = found; // 시험·점검용
+    if (found.turn) {
+      await applyPhotoRotation(found.turn);
+      showToast(`사진이 ${found.turn === 180 ? '거꾸로' : '옆으로'} 있어서 바르게 돌렸어요. 틀렸으면 ↺ ↻ 단추로 고쳐 주세요.`);
+    }
+  }).catch(() => { /* 방향을 살피지 못하면 그대로 둡니다. */ }).finally(() => {
+    if (token === orientationToken) {
+      showOrientationStatus('');
+      orientationJob = null;
+    }
+  });
+}
+
 // 원본 사진과 OCR에 실제로 들어가는 보정본(자르기·칸선 지우기·대비)을 번갈아 보여줍니다.
+// (2026-12-17, 2.57) 보정본을 보는 동안 ‘대비’ 막대로 흑백 대비 세기를 바꾸면 보정본이 바로 다시 그려지고, 검사에도 그 세기를 씁니다.
 const enhancedToggle = document.querySelector('#toggleEnhancedPreview');
+const contrastControl = document.querySelector('#contrastControl');
+const contrastRange = document.querySelector('#contrastRange');
 function resetEnhancedPreview() {
   enhancedToggle.setAttribute('aria-pressed', 'false');
   enhancedToggle.textContent = '보정본 보기';
   enhancedToggle.disabled = false;
+  contrastControl.hidden = true;
+}
+let enhancedRenderId = 0;
+async function renderEnhancedPreview() {
+  const source = uploadedImage;
+  if (!source) return false;
+  const renderId = ++enhancedRenderId;
+  const prepared = await prepareOcrImage(source);
+  if (source !== uploadedImage || renderId !== enhancedRenderId) return false;
+  uploadedPhoto.src = prepared.toDataURL('image/jpeg', 0.9);
+  return true;
 }
 enhancedToggle.addEventListener('click', async () => {
   if (!uploadedImage) return;
   if (enhancedToggle.getAttribute('aria-pressed') === 'true') {
+    enhancedRenderId += 1;
     uploadedPhoto.src = uploadedImage;
     resetEnhancedPreview();
     return;
@@ -431,18 +618,31 @@ enhancedToggle.addEventListener('click', async () => {
   enhancedToggle.disabled = true;
   enhancedToggle.textContent = '보정 중…';
   try {
-    const source = uploadedImage;
-    const prepared = await prepareOcrImage(source);
-    if (source !== uploadedImage) return;
-    uploadedPhoto.src = prepared.toDataURL('image/jpeg', 0.9);
+    if (!await renderEnhancedPreview()) return;
     enhancedToggle.setAttribute('aria-pressed', 'true');
     enhancedToggle.textContent = '원본 보기';
+    contrastControl.hidden = false;
   } catch {
     showToast('보정본을 만들지 못했어요.');
     enhancedToggle.textContent = '보정본 보기';
   } finally {
     enhancedToggle.disabled = false;
   }
+});
+function showContrastValue() {
+  contrastRange.value = String(photoContrast);
+  document.querySelector('#contrastValue').textContent = `${photoContrast}%`;
+}
+showContrastValue();
+let contrastTimer;
+contrastRange.addEventListener('input', () => {
+  photoContrast = Math.max(0, Math.min(100, Math.round(Number(contrastRange.value) || 0)));
+  showContrastValue();
+  try { localStorage.setItem('ttoBakContrast', String(photoContrast)); } catch { /* 저장하지 못해도 이번에는 씁니다. */ }
+  clearTimeout(contrastTimer);
+  contrastTimer = setTimeout(() => {
+    if (enhancedToggle.getAttribute('aria-pressed') === 'true') renderEnhancedPreview().catch(() => showToast('보정본을 만들지 못했어요.'));
+  }, 180);
 });
 
 function getCanvasImage() {
@@ -702,9 +902,13 @@ async function prepareOcrImage(source, options = {}) {
   // 이미지 전체가 한 색으로 칠해져 OCR이 아무것도 읽지 못했습니다. 이때만 검은점을 종이보다 120 어둡게 둡니다(사진은 그대로).
   if (high - low < 20) low = Math.max(0, high - 120);
   const range = Math.max(80, high - low);
+  // (2026-12-17, 2.57) 대비 세기: 사진(photoCrop을 끄지 않은 경우)에만 사용자가 고른 세기를 씁니다. 판 글씨·칸 조각 같은 앱이 만든 그림은 늘 100%.
+  // 세기 s일 때 결과 = 회색 + s × (늘린 값 − 회색). s=1이면 예전과 똑같습니다.
+  const strength = Number.isFinite(options.contrast) ? options.contrast : options.photoCrop === false ? 1 : photoContrast / 100;
   for (let index = 0, pixel = 0; index < frame.data.length; index += 4, pixel += 1) {
     const gray = grays[pixel];
-    const adjusted = Math.round(Math.max(0, Math.min(255, ((gray - low) / range) * 255)));
+    const stretched = ((gray - low) / range) * 255;
+    const adjusted = Math.round(Math.max(0, Math.min(255, gray + strength * (stretched - gray))));
     frame.data[index] = adjusted;
     frame.data[index + 1] = adjusted;
     frame.data[index + 2] = adjusted;
@@ -1095,7 +1299,7 @@ function setResult(data, targetInfo = writeTargetFor(true)) {
     createdAt: new Date().toISOString()
   };
   showScore(lastAnalysis, '');
-  analysisHistory = [lastAnalysis, ...analysisHistory].slice(0, 30);
+  analysisHistory = [lastAnalysis, ...analysisHistory].slice(0, HISTORY_LIMIT);
   persistHistory();
   document.querySelector('.api-status').innerHTML = '<span></span> 분석 완료';
 }
@@ -1304,7 +1508,18 @@ async function runAnalysis(image = getCanvasImage()) {
     setLoading(false);
   }
 }
-analyzeButton.addEventListener('click', () => runAnalysis());
+analyzeButton.addEventListener('click', async () => {
+  // (2.58) 방향을 살피는 중이면 끝난 뒤(돌린 사진으로) 검사합니다.
+  if (orientationJob && uploadedImage) {
+    analyzeButton.disabled = true;
+    analyzeButton.querySelector('.analyze-text').textContent = '사진 방향 확인 중…';
+    try { await orientationJob; } finally {
+      analyzeButton.disabled = false;
+      analyzeButton.querySelector('.analyze-text').textContent = '검사하기';
+    }
+  }
+  runAnalysis();
+});
 document.querySelector('#retryButton').addEventListener('click', () => runAnalysis(currentRequestImage));
 
 async function loadProviders() {
@@ -1374,7 +1589,7 @@ async function runProofread(text = document.querySelector('#recognizedEditor').v
       lastAnalysis.correctedText = result.corrected;
       lastAnalysis.spelling = `${lastAnalysis.spelling ? `${lastAnalysis.spelling} / ` : ''}AI 교정: ${note}`;
       lastAnalysis.spellingSource = '규칙 기반 점검 + Solar AI 교정';
-      analysisHistory = [lastAnalysis, ...analysisHistory.filter((item) => item.createdAt !== lastAnalysis.createdAt)].slice(0, 30);
+      analysisHistory = [lastAnalysis, ...analysisHistory.filter((item) => item.createdAt !== lastAnalysis.createdAt)].slice(0, HISTORY_LIMIT);
       persistHistory();
     }
   } catch (error) {
@@ -1396,7 +1611,7 @@ document.querySelector('#applyCorrection').addEventListener('click', () => {
   if (lastAnalysis) {
     lastAnalysis.text = corrected;
     lastAnalysis.correctedText = corrected;
-    analysisHistory = [lastAnalysis, ...analysisHistory.filter((item) => item.createdAt !== lastAnalysis.createdAt)].slice(0, 30);
+    analysisHistory = [lastAnalysis, ...analysisHistory.filter((item) => item.createdAt !== lastAnalysis.createdAt)].slice(0, HISTORY_LIMIT);
     persistHistory();
   }
   showToast('교정 제안을 결과 문장에 적용했어요.');
@@ -1418,7 +1633,7 @@ document.querySelector('#editTextButton').addEventListener('click', (event) => {
       if (lastAnalysis.mode === '태블릿 연습') lastAnalysis.tabletOcrText = edited;
       // 고친 문장으로 문장 일치·점수를 다시 계산합니다(OCR이 잘못 읽은 것을 바로잡은 경우).
       showScore(lastAnalysis);
-      analysisHistory = [lastAnalysis, ...analysisHistory.filter((item) => item !== lastAnalysis && item.createdAt !== lastAnalysis.createdAt)].slice(0, 30);
+      analysisHistory = [lastAnalysis, ...analysisHistory.filter((item) => item !== lastAnalysis && item.createdAt !== lastAnalysis.createdAt)].slice(0, HISTORY_LIMIT);
       persistHistory();
     }
     showToast('읽힌 문장을 수정했어요.');
@@ -1434,7 +1649,7 @@ document.querySelector('#practiceButton').addEventListener('click', () => {
   document.querySelector('#practiceGuideOverlay').classList.remove('hidden');
   strokes = [];
   redoStack = [];
-  uploadedImage = null;
+  clearPhotoState();
   photoPreview.classList.add('hidden');
   context.clearRect(0, 0, canvas.width, canvas.height);
   hasInk = false;
@@ -1997,7 +2212,7 @@ function saveTabletReportRecord({ result, recognized, readable, targetText, page
     provider: result.source || document.querySelector('#analysisProvider').value,
     createdAt: new Date().toISOString()
   };
-  analysisHistory = [record, ...analysisHistory.filter((item) => item.id !== recordId)].slice(0, 30);
+  analysisHistory = [record, ...analysisHistory.filter((item) => item.id !== recordId)].slice(0, HISTORY_LIMIT);
   lastAnalysis = record;
   persistHistory();
   return record;
@@ -2218,6 +2433,16 @@ async function startCamera(deviceId = '') {
     document.querySelector('#captureButton').disabled = true;
   }
 }
+// (2026-12-17, 2.57) 카메라 화면을 실제로 찍히는 비율(영상의 가로:세로)로 보여 줍니다.
+// 예전에는 4:3 상자에 영상을 꽉 채워(cover) 위아래나 좌우가 잘려 보였는데, 찍힌 사진에는 그 잘린 부분까지 들어가 연습지 테두리를 맞추기 어려웠습니다.
+// 휴대폰을 돌려 영상 크기가 바뀌면(resize) 다시 맞춥니다. 찍기는 예전처럼 영상 전체를 그대로 씁니다.
+const cameraView = document.querySelector('.camera-view');
+function fitCameraView() {
+  if (!cameraVideo.videoWidth || !cameraVideo.videoHeight) return;
+  cameraView.style.setProperty('--camera-ratio', (cameraVideo.videoWidth / cameraVideo.videoHeight).toFixed(4));
+}
+cameraVideo.addEventListener('loadedmetadata', fitCameraView);
+cameraVideo.addEventListener('resize', fitCameraView);
 function stopCamera() {
   cameraStream?.getTracks().forEach((track) => track.stop());
   cameraStream = null;
@@ -2253,10 +2478,7 @@ document.querySelector('#captureButton').addEventListener('click', () => {
     handler(shot);
     return;
   }
-  uploadedImage = photoCanvas.toDataURL('image/jpeg', 0.9);
-  uploadedPhoto.src = uploadedImage;
-  resetEnhancedPreview();
-  photoPreview.classList.remove('hidden');
+  setUploadedPhoto(photoCanvas.toDataURL('image/jpeg', 0.9));
   strokes = [];
   redoStack = [];
   hasInk = false;
@@ -3011,12 +3233,17 @@ function buildReportHTML() {
     ? Math.round(readingHistory.reduce((sum, item) => sum + (Number.isFinite(item.confidence) ? item.confidence : 0), 0) / readingHistory.length)
     : null;
   const weak = [...new Set(analysisHistory.flatMap((item) => item.weakCharacters || []))].slice(0, 10);
-  const tabletEntries = analysisHistory.filter((item) => item.mode === '태블릿 연습').slice(0, 5);
+  const tabletAll = analysisHistory.filter((item) => item.mode === '태블릿 연습');
+  const tabletEntries = tabletAll.slice(0, 5);
+  // (2026-12-17, 2.57) 검사 종류별 횟수. 아래 '연습 기록'에는 남아 있는 검사를 모두 적습니다(예전에는 최근 8개만).
+  const kindTotals = analysisHistory.reduce((totals, item) => totals.set(checkKindLabel(item), (totals.get(checkKindLabel(item)) || 0) + 1), new Map());
+  const kindCounts = [...kindTotals].map(([label, count]) => `${escapeHTML(label)} ${count}회`).join(' · ');
+  const shortText = (value) => { const text = String(value || '').replace(/\s+/g, ' ').trim(); return text.length > 60 ? `${text.slice(0, 60)}…` : text; };
   const timestamp = entry ? new Date(entry.createdAt).toLocaleString('ko-KR', { dateStyle: 'long', timeStyle: 'short' }) : new Date().toLocaleDateString('ko-KR');
   const tabletMarkup = tabletEntries.length
     ? tabletEntries.map((item) => `<article class="report-tablet-entry"><div class="report-tablet-entry-head"><b>${new Date(item.createdAt).toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' })} · 태블릿 ${item.tabletPage || 1}쪽</b><span>OCR ${item.confidence ?? '—'}${item.confidence == null ? '' : '%'}</span></div><p><b>따라 쓴 글</b> ${escapeHTML(item.targetText || '연습 글 정보 없음')}</p><p><b>읽힌 글</b> ${escapeHTML(item.tabletOcrText || item.text || '글자를 읽지 못했어요.')}</p><div class="report-tablet-metrics"><span>칸 안쪽 획 ${item.tabletBoundaryPercent ?? '—'}%</span><span>목표 칸 채움 ${item.tabletExpectedCellsFilled ? `${item.tabletExpectedCellsFilled}%` : '—'}</span><span>목표 글 일치 ${item.targetMatchPercent ?? '—'}%</span>${item.tabletShape ? `<span>가운데 맞춤 ${item.tabletShape.centered}/${item.tabletShape.total}</span><span>알맞은 크기 ${item.tabletShape.sized}/${item.tabletShape.total}</span>` : ''}</div>${item.tabletShape?.summary ? `<p><b>글자 모양</b> ${escapeHTML(item.tabletShape.summary)}</p>` : ''}${safeReportImage(item.writingImage, '태블릿 연습 필기 이미지')}</article>`).join('')
     : '<p>태블릿 연습을 마치고 OCR 검사를 하면 쓴 글씨와 검사 결과가 여기에 기록됩니다.</p>';
-  return `<div class="${document.querySelector('#printStage').innerHTML ? 'print-report' : ''}"><div class="report-cover"><span class="report-overline">TTOBAK TTOBAK · WRITING REPORT</span><h3>나의 글씨 연습 결과</h3><p>작성일 ${timestamp} · 연습 기록 ${analysisHistory.length}회</p></div><div class="report-stats"><div class="report-stat">${Number.isFinite(entry?.score) && Number.isFinite(entry?.targetMatchPercent) ? `<span>최근 점수</span><b>${entry.score}점</b><small class="report-stat-sub">문장 일치 ${entry.targetMatchPercent}% · 읽힘 ${entry.confidence ?? '—'}${entry.confidence == null ? '' : '%'}</small>` : `<span>최근 읽힘 인식률</span><b>${entry?.confidence ?? '—'}${entry?.confidence == null ? '' : '%'}</b>`}</div><div class="report-stat"><span>누적 분석 횟수</span><b>${analysisHistory.length}회</b></div><div class="report-stat"><span>연습이 필요한 글자</span><b>${weak.length}개</b></div></div><section class="report-section"><h4>최근 글씨 읽기 결과${entry?.mode === '태블릿 연습' ? ' · 태블릿' : ''}</h4><p>${escapeHTML(entry?.text || '아직 분석한 글씨가 없어요. 글씨를 분석하면 결과가 여기에 기록됩니다.')}</p>${entry?.mode === '태블릿 연습' ? '' : safeReportImage(entry?.writingImage, '분석한 손글씨 이미지')}</section><section class="report-section"><h4>맞춤법·문장 피드백</h4><p>${escapeHTML(entry?.spelling || '아직 맞춤법 피드백이 없습니다.')}</p></section><section class="report-section"><h4>태블릿 연습 결과 및 필기 이미지</h4>${tabletMarkup}</section><section class="report-section"><h4>다시 연습해 볼 글자</h4><p>${weak.length ? weak.map(escapeHTML).join('　') : '분석 결과가 쌓이면 연습할 글자를 모아 보여드려요.'}</p></section><section class="report-section"><h4>연습 기록</h4><ul>${analysisHistory.slice(0, 8).map((item) => `<li>${new Date(item.createdAt).toLocaleDateString('ko-KR')} · ${escapeHTML(checkKindLabel(item))} · ${escapeHTML(item.text || '인식된 글자 없음')} · ${item.mode === '바른 글씨 도전' || item.mode === '연습지 검사' ? `${Number.isFinite(item.score) ? `점수 ${item.score}점` : '점수 없음'}${item.detail ? ` (${escapeHTML(item.detail)})` : ''}` : Number.isFinite(item.score) && Number.isFinite(item.targetMatchPercent) ? `점수 ${item.score}점 (문장 일치 ${item.targetMatchPercent}% · 읽힘 ${item.confidence ?? '—'}${item.confidence == null ? '' : '%'})` : `인식률 ${item.confidence ?? '측정 불가'}${item.confidence == null ? '' : '%'}`}</li>`).join('') || '<li>아직 기록이 없습니다.</li>'}</ul></section>${typeof window.challengeReportHTML === 'function' ? window.challengeReportHTML() : ''}<p class="report-note">점수는 따라 쓸 문장과 같은 정도(문장 일치)를 중심으로 읽힘을 더한 참고값입니다. 인식률(읽힘)은 OCR이 글씨를 읽은 정도이며, 글씨 모양이나 맞춤법 전체를 평가하는 공인 점수가 아닙니다. 태블릿 칸 안쪽 비율과 목표 글자 일치율, 바른 글씨 도전 점수도 연습을 돕는 참고값입니다.</p></div>`;
+  return `<div class="${document.querySelector('#printStage').innerHTML ? 'print-report' : ''}"><div class="report-cover"><span class="report-overline">TTOBAK TTOBAK · WRITING REPORT</span><h3>나의 글씨 연습 결과</h3><p>작성일 ${timestamp} · 연습 기록 ${analysisHistory.length}회</p></div><div class="report-stats"><div class="report-stat">${Number.isFinite(entry?.score) && Number.isFinite(entry?.targetMatchPercent) ? `<span>최근 점수</span><b>${entry.score}점</b><small class="report-stat-sub">문장 일치 ${entry.targetMatchPercent}% · 읽힘 ${entry.confidence ?? '—'}${entry.confidence == null ? '' : '%'}</small>` : `<span>최근 읽힘 인식률</span><b>${entry?.confidence ?? '—'}${entry?.confidence == null ? '' : '%'}</b>`}</div><div class="report-stat"><span>누적 분석 횟수</span><b>${analysisHistory.length}회</b></div><div class="report-stat"><span>연습이 필요한 글자</span><b>${weak.length}개</b></div></div><section class="report-section"><h4>최근 글씨 읽기 결과${entry?.mode === '태블릿 연습' ? ' · 태블릿' : ''}</h4><p>${escapeHTML(entry?.text || '아직 분석한 글씨가 없어요. 글씨를 분석하면 결과가 여기에 기록됩니다.')}</p>${entry?.mode === '태블릿 연습' ? '' : safeReportImage(entry?.writingImage, '분석한 손글씨 이미지')}</section><section class="report-section"><h4>맞춤법·문장 피드백</h4><p>${escapeHTML(entry?.spelling || '아직 맞춤법 피드백이 없습니다.')}</p></section><section class="report-section"><h4>태블릿 연습 결과 및 필기 이미지</h4>${tabletMarkup}${tabletAll.length > tabletEntries.length ? `<p class="report-note">칸 연습 ${tabletAll.length}회 가운데 최근 ${tabletEntries.length}회를 자세히 보여 줘요. 나머지는 아래 ‘연습 기록’에 있어요.</p>` : ''}</section><section class="report-section"><h4>다시 연습해 볼 글자</h4><p>${weak.length ? weak.map(escapeHTML).join('　') : '분석 결과가 쌓이면 연습할 글자를 모아 보여드려요.'}</p></section><section class="report-section"><h4>연습 기록 · 모두 ${analysisHistory.length}회</h4>${kindCounts ? `<p>${kindCounts}</p>` : ''}<ul class="report-history">${analysisHistory.map((item) => `<li>${new Date(item.createdAt).toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' })} · ${escapeHTML(checkKindLabel(item))} · ${escapeHTML(shortText(item.mode === '태블릿 연습' ? (item.tabletOcrText || item.text) : item.text) || '인식된 글자 없음')} · ${item.mode === '바른 글씨 도전' || item.mode === '연습지 검사' ? `${Number.isFinite(item.score) ? `점수 ${item.score}점` : '점수 없음'}${item.detail ? ` (${escapeHTML(item.detail)})` : ''}` : Number.isFinite(item.score) && Number.isFinite(item.targetMatchPercent) ? `점수 ${item.score}점 (문장 일치 ${item.targetMatchPercent}% · 읽힘 ${item.confidence ?? '—'}${item.confidence == null ? '' : '%'})` : `인식률 ${item.confidence ?? '측정 불가'}${item.confidence == null ? '' : '%'}`}</li>`).join('') || '<li>아직 기록이 없습니다.</li>'}</ul><p class="report-note">검사 기록은 이 기기에 최근 ${HISTORY_LIMIT}회까지 남아요.</p></section>${typeof window.challengeReportHTML === 'function' ? window.challengeReportHTML() : ''}<p class="report-note">점수는 따라 쓸 문장과 같은 정도(문장 일치)를 중심으로 읽힘을 더한 참고값입니다. 인식률(읽힘)은 OCR이 글씨를 읽은 정도이며, 글씨 모양이나 맞춤법 전체를 평가하는 공인 점수가 아닙니다. 태블릿 칸 안쪽 비율과 목표 글자 일치율, 바른 글씨 도전 점수도 연습을 돕는 참고값입니다.</p></div>`;
 }
 
 function refreshReport() {
@@ -3212,7 +3439,7 @@ benchmarkButton.addEventListener('click', async () => {
     const tesseract = await getTesseractWorker();
     for (const [index, sample] of benchmarkSamples.entries()) {
       const source = await sampleImageData(sample.id);
-      const prepared = await prepareOcrImage(source);
+      const prepared = await prepareOcrImage(source, { contrast: 1 });
       const [paddleResult] = await paddle.predict(prepared);
       const paddleText = (paddleResult?.items || []).map((item) => keepKoreanOcrText(item.text)).filter(Boolean).join(' ');
       const { data: tesseractResult } = await tesseract.recognize(prepared, { rotateAuto: true });
@@ -3300,7 +3527,7 @@ window.showResult = showResult;
 // (2026-12-15, 2.50) 도전·연습지 검사도 '기록'에 남깁니다. 쓰기·칸 연습은 원래대로 setResult·saveTabletReportRecord가 남깁니다.
 function recordCheck({ mode, text = '', score = null, detail = '', target = '', image = '', weakCharacters = [] }) {
   const entry = { mode, text, score, detail, target, weakCharacters, createdAt: new Date().toISOString(), writingImage: '' };
-  analysisHistory = [entry, ...analysisHistory].slice(0, 30);
+  analysisHistory = [entry, ...analysisHistory].slice(0, HISTORY_LIMIT);
   persistHistory();
   if (image) makeThumbnail(image, 420).then((thumbnail) => { if (thumbnail) { entry.writingImage = thumbnail; persistHistory(); } });
 }
