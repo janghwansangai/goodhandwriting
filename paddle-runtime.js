@@ -29058,7 +29058,7 @@ var PaddleOCR = class _PaddleOCR extends OcrPipelineRunner {
 };
 
 // paddle-entry.js
-var MODEL_BASE = "https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0";
+var MODEL_BASE = "/models";
 window.PaddleOCRBrowser = {
   async create(onProgress = () => {
   }) {

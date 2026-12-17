@@ -1,1 +1,11 @@
 .playwright-mcp/
+node_modules/
+.env
+.env.*
+!.env.example
+.DS_Store
+
+dist/
+.wrangler/
+.dev.vars
+models/
